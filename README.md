@@ -6,7 +6,8 @@ Built in Go on [anacrolix/torrent](https://github.com/anacrolix/torrent) with a 
 
 ## Features
 - Magnet links, `.torrent` files and `.torrent` URLs; drag and drop, or press **Ctrl+V** anywhere to add a magnet
-- Built-in search (The Pirate Bay API, YTS, Nyaa, Internet Archive), sorted by seeders
+- Built-in search tuned to match TorrDroid: The Pirate Bay results sorted by seeders (direct, plus a Knaben mirror that works when apibay is blocked), with an optional **More sources** switch (1337x, LimeTorrents, YTS, Nyaa, Torrents-CSV, Internet Archive)
+- **Torrent type** filter (audio / video / ebook / software) and **watched searches**: set a retry interval and SwiftTorr keeps searching in the background until something turns up, then notifies you or, with *Download if available*, adds the top result (most seeders)
 - Choose individual files, sequential download, **stream while downloading** (browser, VLC, mpv)
 - Queue, speed limits, seeding control, resume after restart
 - DHT, PEX, LAN discovery, uTP + TCP, protocol encryption, UPnP / NAT-PMP

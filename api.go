@@ -207,11 +207,46 @@ func (s *Server) Handler() http.Handler {
 			fail(w, fmt.Errorf("empty query"), 400)
 			return
 		}
-		res, errs := Search(q)
+		res, errs := Search(SearchOpts{Query: q, Type: r.URL.Query().Get("type"), More: r.URL.Query().Get("more") == "1"})
 		if res == nil {
 			res = []Result{}
 		}
 		writeJSON(w, map[string]any{"results": res, "errors": errs})
+	}))
+	mux.HandleFunc("GET /api/watch", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"watches": s.m.Watches()})
+	}))
+	mux.HandleFunc("POST /api/watch", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Query    string `json:"query"`
+			Type     string `json:"type"`
+			EveryMin int    `json:"everyMin"`
+			Auto     bool   `json:"auto"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+			fail(w, err, 400)
+			return
+		}
+		wt, err := s.m.AddWatch(req.Query, req.Type, req.EveryMin, req.Auto)
+		if err != nil {
+			fail(w, err, 400)
+			return
+		}
+		writeJSON(w, wt)
+	}))
+	mux.HandleFunc("POST /api/watch/remove", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.m.RemoveWatch(r.URL.Query().Get("id")); err != nil {
+			fail(w, err, 404)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("POST /api/watch/run", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.m.RunWatchNow(r.URL.Query().Get("id")); err != nil {
+			fail(w, err, 404)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
 	}))
 	// open / reveal a file or folder on disk (paths are derived server-side, never from the client)
 	mux.HandleFunc("POST /api/open", s.guard(func(w http.ResponseWriter, r *http.Request) {

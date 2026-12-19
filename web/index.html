@@ -97,6 +97,31 @@ dialog .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
 .mini{color:var(--mute);font-size:12px}
 a.lnk{color:var(--acc);cursor:default}a.lnk:hover{text-decoration:underline}
 tr.sel a.lnk{color:#fff}
+
+#v-search{background:var(--panel)}
+#sform{padding:12px 14px 8px;background:var(--panel);border-bottom:.5px solid var(--line)}
+#sform .srow{display:flex;gap:8px;align-items:center}
+#sform .opts{margin-top:9px;flex-wrap:wrap;gap:8px 16px;color:var(--mute);font-size:12px}
+#sform .opts button:not(.primary){color:var(--text)}
+#sform .fld,#sform .chk{display:flex;align-items:center;gap:6px;color:var(--text)}
+select{background:var(--card);border:.5px solid var(--line2);border-radius:7px;padding:3px 22px 3px 8px;box-shadow:0 .5px 1px #0000001a;cursor:default}
+select:focus{outline:3px solid color-mix(in srgb,var(--acc) 35%,transparent);border-color:var(--acc)}
+.hlp{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border-radius:50%;background:var(--track);color:var(--mute);font:600 10px/1 system-ui;font-style:normal;cursor:help}
+.hlp:hover{background:var(--acc);color:#fff}
+#swatch .w{display:flex;align-items:center;gap:10px;padding:7px 14px;border-bottom:.5px solid var(--line);font-size:12px}
+#swatch .w b{font-weight:500}#swatch .w .st{color:var(--mute);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#swatch .w .st.ok{color:var(--ok)}#swatch .w .st.err{color:var(--warn)}
+#swatch .w button{padding:2px 9px;font-size:12px}
+#swatch h6{margin:0;padding:8px 14px 2px;font-size:11px;font-weight:600;color:var(--mute)}
+#sres{flex:1;overflow:auto;background:var(--panel)}
+.rrow{display:flex;align-items:center;gap:14px;padding:9px 14px;border-bottom:.5px solid var(--line);min-height:50px}
+.rrow:hover{background:var(--hover)}
+.rrow .rt{flex:1;min-width:0;word-break:break-word;font-size:13.5px;line-height:1.35;user-select:text}
+.rrow .rt small{display:block;color:var(--mute);font-size:11.5px;margin-top:2px}
+.rrow .rs{width:74px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.rrow button.dl{width:34px;padding:4px 0;display:flex;justify-content:center;background:transparent;border-color:transparent;box-shadow:none;color:var(--acc)}
+.rrow button.dl:hover:not(:disabled){background:var(--hover)}
+.rrow button.dl svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 </style>
 </head>
 <body>
@@ -139,10 +164,20 @@ tr.sel a.lnk{color:#fff}
       </div>
     </div>
     <div class="view" id="v-search">
-      <div style="padding:12px 14px;display:flex;gap:8px;background:var(--panel);border-bottom:1px solid var(--line)">
-        <input type="text" id="sq" placeholder="Search for torrents (e.g. ubuntu 24.04)" style="flex:1"><button class="primary" id="sGo">Search</button>
+      <div id="sform">
+        <div class="srow"><input type="text" id="sq" placeholder="Enter keywords to search torrents (e.g. the odyssey)" style="flex:1"><button class="primary" id="sGo">Search</button></div>
+        <div class="srow opts">
+          <label class="fld">Torrent type <i class="hlp" data-h="Only look for this kind of torrent. Leave on Any to search everything.">?</i>
+            <select id="sType"><option value="">Any</option><option value="audio">audio</option><option value="video">video</option><option value="ebook">ebook</option><option value="software">software</option></select></label>
+          <label class="fld">Retry interval <i class="hlp" data-h="If nothing is found, SwiftTorr keeps searching in the background at this interval until a match turns up. Use Watch to start it.">?</i>
+            <select id="sEvery"><option value="5">5 minutes</option><option value="15">15 minutes</option><option value="30" selected>30 minutes</option><option value="60">1 hour</option><option value="180">3 hours</option><option value="360">6 hours</option><option value="720">12 hours</option><option value="1440">24 hours</option></select></label>
+          <label class="chk"><input type="checkbox" id="sAuto"> Download if available <i class="hlp" data-h="When a watched search finds results, the one with the most seeders is added automatically. Otherwise you just get a notification.">?</i></label>
+          <button id="sWatch" title="Keep searching in the background until something is found">Watch</button>
+          <label class="chk"><input type="checkbox" id="sMore"> More sources <i class="hlp" data-h="Also search 1337x, LimeTorrents, YTS, Nyaa, Torrents-CSV and Internet Archive. Default is The Pirate Bay only, sorted by seeders.">?</i></label>
+        </div>
       </div>
-      <div id="sres" style="flex:1;overflow:auto;background:var(--panel)"><div class="mini" style="padding:20px">Type a name and press Enter. Results come from several sources, sorted by seeders.</div></div>
+      <div id="swatch"></div>
+      <div id="sres"><div class="mini" style="padding:20px">Type a name and press Enter. Results come from The Pirate Bay, sorted by seeders.</div></div>
     </div>
     <div class="view" id="v-settings"><div class="sheet" id="setbody"></div></div>
   </div>
@@ -239,7 +274,7 @@ $$("#side .nav").forEach(n=>n.onclick=()=>{
   if(n.dataset.v){showView(n.dataset.v)}else{filter=n.dataset.f;showView("list");render()}});
 function showView(v){$$(".view").forEach(x=>x.classList.remove("on"));$("#v-"+v).classList.add("on");
   if(v!=="list"){$$("#side .nav").forEach(x=>x.classList.toggle("on",x.dataset.v===v))}
-  if(v==="settings")buildSettings();if(v==="search")setTimeout(()=>$("#sq").focus(),30)}
+  if(v==="settings")buildSettings();if(v==="search"){setTimeout(()=>$("#sq").focus(),30);loadWatches()}}
 $("#qbox").oninput=e=>{needle=e.target.value.toLowerCase();render()};
 
 // ---- actions ----
@@ -320,16 +355,35 @@ addEventListener("drop",async e=>{e.preventDefault();dragN=0;$("#drop").style.di
   else if(txt)addText(txt)});
 
 // ---- search ----
+function fmtSz(n){if(!n)return"";const g=n/1073741824;if(g>=1)return(Math.round(g*10)/10).toFixed(1)+"GB";const m=n/1048576;return(m>=1?Math.round(m):Math.max(1,Math.round(n/1024)))+(m>=1?"MB":"KB")}
+const DL='<svg viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7.5L8 11l3.5-3.5M3 13.5h10"/></svg>';
+let sLast=[];
 async function doSearch(){const q=$("#sq").value.trim();if(!q)return;const box=$("#sres");box.innerHTML='<div class="mini" style="padding:20px">Searching…</div>';
-  try{const r=await api("/api/search?q="+encodeURIComponent(q));
+  try{const typ=$("#sType").value,more=$("#sMore").checked?1:0;
+    const r=await api("/api/search?q="+encodeURIComponent(q)+"&type="+typ+"&more="+more);
+    sLast=r.results;
     const errs=Object.entries(r.errors||{}).map(([k,v])=>`${k}: ${v}`).join(" · ");
-    if(!r.results.length){box.innerHTML=`<div class="mini" style="padding:20px">No results.${errs?"<br>Unavailable: "+esc(errs):""}</div>`;return}
-    box.innerHTML=`<table class="results"><colgroup><col><col style="width:80px"><col style="width:60px"><col style="width:60px"><col style="width:100px"><col style="width:90px"><col style="width:80px"></colgroup><thead><tr><th>Title</th><th class="num">Size</th><th class="num">Seeds</th><th class="num">Leech</th><th>Source</th><th>Date</th><th></th></tr></thead><tbody>`+
-      r.results.map((x,i)=>`<tr><td class="t">${esc(x.title)}</td><td class="num">${fmtB(x.size)}</td><td class="num" style="color:var(--ok)">${x.source==="archive.org"?"–":x.seeds}</td><td class="num">${x.source==="archive.org"?"–":x.leech}</td><td>${esc(x.source)}</td><td>${x.date?new Date(x.date*1000).toLocaleDateString():""}</td><td><button class="primary" data-i="${i}">Add</button></td></tr>`).join("")+
-      `</tbody></table>`+(errs?`<div class="mini" style="padding:8px 14px">Unavailable: ${esc(errs)}</div>`:"");
-    box.querySelectorAll("button[data-i]").forEach(b=>b.onclick=async()=>{const x=r.results[+b.dataset.i];b.disabled=true;b.textContent="…";await addText(x.magnet||x.torrentUrl);b.textContent="Added"})
+    if(!r.results.length){box.innerHTML=`<div class="mini" style="padding:20px">No results${typ?" for type "+esc(typ):""}.<br>Use <b>Watch</b> to keep trying in the background and be notified (or download automatically) when it shows up.${errs?"<br><br>Unavailable: "+esc(errs):""}</div>`;return}
+    box.innerHTML=r.results.map((x,i)=>`<div class="rrow"><div class="rt">${esc(x.title)}<small>${x.seeds} seeds · ${x.leech} leech · ${esc(x.source)}${x.date?" · "+new Date(x.date*1000).toLocaleDateString():""}</small></div><div class="rs">${fmtSz(x.size)}</div><button class="dl" data-i="${i}" title="Download">${DL}</button></div>`).join("")+(errs?`<div class="mini" style="padding:8px 14px">Unavailable: ${esc(errs)}</div>`:"");
+    box.querySelectorAll("button[data-i]").forEach(b=>b.onclick=async()=>{const x=r.results[+b.dataset.i];b.disabled=true;await addText(x.magnet||x.torrentUrl);b.innerHTML="✓"})
   }catch(e){box.innerHTML=`<div class="mini" style="padding:20px;color:var(--bad)">${esc(e.message)}</div>`}}
 $("#sGo").onclick=doSearch;$("#sq").onkeydown=e=>{if(e.key==="Enter")doSearch()};
+function everyLbl(m){return m<60?m+" min":m%60?m+" min":(m/60)+" h"}
+function ago(t){if(!t)return"never";const s=Math.max(0,Date.now()/1000-t);return s<90?"just now":s<5400?Math.round(s/60)+" min ago":Math.round(s/3600)+" h ago"}
+async function loadWatches(){let w=[];try{w=(await api("/api/watch")).watches||[]}catch(e){return}
+  const el=$("#swatch");if(!w.length){el.innerHTML="";return}
+  el.innerHTML='<h6>WATCHED SEARCHES</h6>'+w.map(x=>{let st,cls="";
+    if(x.status==="downloaded"){st="Found “"+x.top+"” and started the download";cls="ok"}
+    else if(x.status==="found"){st=x.found+" result(s) available — top: "+x.top;cls="ok"}
+    else{st=(x.tries?"Not found yet · tried "+x.tries+"× · last "+ago(x.lastRun)+" · next in ~"+Math.max(1,Math.round((x.nextRun-Date.now()/1000)/60))+" min":"Searching…");if(x.err){st+=" · "+x.err;cls="err"}}
+    return `<div class="w"><b>${esc(x.query)}</b><span class="mini">${x.type||"any"} · every ${everyLbl(x.everyMin)}${x.auto?" · auto-download":""}</span><span class="st ${cls}" title="${esc(st)}">${esc(st)}</span><button data-run="${x.id}">${x.status==="watching"?"Retry now":"Watch again"}</button>${x.status==="found"?`<button class="primary" data-show="${x.id}">Show</button>`:""}<button class="danger" data-rm="${x.id}">Remove</button></div>`}).join("");
+  el.querySelectorAll("[data-run]").forEach(b=>b.onclick=async()=>{await api("/api/watch/run?id="+b.dataset.run,{method:"POST"});setTimeout(loadWatches,1500)});
+  el.querySelectorAll("[data-rm]").forEach(b=>b.onclick=async()=>{await api("/api/watch/remove?id="+b.dataset.rm,{method:"POST"});loadWatches()});
+  el.querySelectorAll("[data-show]").forEach(b=>b.onclick=()=>{const x=w.find(v=>v.id===b.dataset.show);$("#sq").value=x.query;$("#sType").value=x.type||"";doSearch()})}
+$("#sWatch").onclick=async()=>{const q=$("#sq").value.trim();if(!q){toast("Enter keywords first",1);$("#sq").focus();return}
+  try{await api("/api/watch",{body:{query:q,type:$("#sType").value,everyMin:+$("#sEvery").value,auto:$("#sAuto").checked}});toast("Watching “"+q+"” — retrying every "+everyLbl(+$("#sEvery").value));loadWatches();setTimeout(loadWatches,4000)}catch(e){toast(e.message,1)}};
+$$(".hlp").forEach(h=>h.onclick=()=>toast(h.dataset.h));
+setInterval(()=>{if($("#v-search").classList.contains("on"))loadWatches()},10000);
 
 // ---- settings ----
 async function buildSettings(){

@@ -61,6 +61,7 @@ type saved struct {
 type persisted struct {
 	Settings Settings `json:"settings"`
 	Items    []saved  `json:"items"`
+	Watches  []Watch  `json:"watches,omitempty"`
 }
 
 type item struct {
@@ -98,6 +99,10 @@ type Manager struct {
 	testing  bool
 
 	extraTrackers []string // fresh public trackers (cached + refreshed online)
+
+	watches  []*Watch
+	OnNotify func(title, body string)
+	searchFn func(SearchOpts) ([]Result, map[string]string) // test hook; nil = Search
 }
 
 var publicTrackers = []string{
@@ -206,7 +211,13 @@ func NewManager(cfgDir string, testing bool) (*Manager, error) {
 	for _, s := range p.Items {
 		m.restore(s)
 	}
+	for i := range p.Watches {
+		w := p.Watches[i]
+		w.running = false
+		m.watches = append(m.watches, &w)
+	}
 	go m.tickLoop()
+	go m.watchLoop()
 	return m, nil
 }
 
@@ -253,6 +264,9 @@ func (m *Manager) saveLocked() {
 	p := persisted{Settings: m.set}
 	for _, it := range m.sorted() {
 		p.Items = append(p.Items, it.saved)
+	}
+	for _, w := range m.watches {
+		p.Watches = append(p.Watches, *w)
 	}
 	b, _ := json.MarshalIndent(p, "", " ")
 	tmp := filepath.Join(m.cfgDir, "state.json.tmp")

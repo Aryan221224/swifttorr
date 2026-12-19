@@ -63,6 +63,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("start: %v", err)
 	}
+	mgr.OnNotify = toast
 
 	quitCh := make(chan struct{})
 	var quitOnce = make(chan struct{}, 1)

@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"html"
+	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,67 +23,193 @@ type Result struct {
 	Title      string `json:"title"`
 	Magnet     string `json:"magnet,omitempty"`
 	TorrentURL string `json:"torrentUrl,omitempty"`
+	Hash       string `json:"hash,omitempty"`
 	Size       int64  `json:"size"`
 	Seeds      int    `json:"seeds"`
 	Leech      int    `json:"leech"`
 	Files      int    `json:"files"`
 	Date       int64  `json:"date"`
 	Source     string `json:"source"`
+	Category   string `json:"category,omitempty"`
 }
+
+// SearchOpts: Type is "" (any) or one of audio, video, ebook, software.
+// More adds the extra indexes on top of The Pirate Bay (the default source).
+type SearchOpts struct {
+	Query string
+	Type  string
+	More  bool
+}
+
+const tpbName = "The Pirate Bay"
+
+func normType(t string) string {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "audio", "video", "ebook", "software":
+		return strings.ToLower(strings.TrimSpace(t))
+	}
+	return ""
+}
+
+// category codes per backend
+var apibayCat = map[string]string{"": "0", "audio": "100", "video": "200", "software": "300", "ebook": "601"}
+var knabenCat = map[string][]int{"audio": {1000000}, "video": {2000000}, "software": {4000000}, "ebook": {9000000, 9001000, 9004000}}
 
 type provider struct {
 	name string
-	fn   func(ctx context.Context, q string) ([]Result, error)
+	fn   func(ctx context.Context, o SearchOpts) ([]Result, error)
 }
 
-var providers = []provider{
+// Default providers carry The Pirate Bay's catalogue: apibay directly (when it is reachable)
+// and Knaben's mirror of it (works where apibay is blocked or down).
+var coreProviders = []provider{
 	{"apibay", searchApibay},
-	{"archive.org", searchArchive},
+	{"knaben", searchKnabenTPB},
+}
+
+var extraProviders = []provider{
+	{"knaben+", searchKnabenOthers},
+	{"torrents-csv", searchTorrentsCSV},
 	{"yts", searchYTS},
 	{"nyaa", searchNyaa},
+	{"archive.org", searchArchive},
 }
 
 var searchClient = &http.Client{Timeout: 10 * time.Second}
 
-func getJSON(ctx context.Context, u string, v any) error {
-	req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
-	req.Header.Set("User-Agent", "Mozilla/5.0 SwiftTorr/1.0")
+func doReq(ctx context.Context, method, u string, body []byte, hdr map[string]string) ([]byte, error) {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, rd)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 SwiftTorr/1.2")
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
 	resp, err := searchClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return json.NewDecoder(resp.Body).Decode(v)
+	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }
 
-// Search queries all providers concurrently; failing providers are reported, not fatal.
-func Search(q string) ([]Result, map[string]string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+func getJSON(ctx context.Context, u string, v any) error {
+	b, err := doReq(ctx, "GET", u, nil, nil)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
+var nonAlnum = regexp.MustCompile(`[^\p{L}\p{N}]+`)
+
+func words(s string) []string {
+	return strings.Fields(strings.ToLower(nonAlnum.ReplaceAllString(s, " ")))
+}
+
+// matchesAll: every query word must appear in the title (the way TPB's own search works).
+func matchesAll(title string, q []string) bool {
+	t := " " + strings.Join(words(title), " ") + " "
+	for _, w := range q {
+		if !strings.Contains(t, " "+w) {
+			return false
+		}
+	}
+	return true
+}
+
+var (
+	reSitePrefix = regexp.MustCompile(`(?i)^\s*(www\.)?[a-z0-9-]+\.(org|com|net|to|me|si)\s+-\s+`)
+	reYTSTag     = regexp.MustCompile(`\s*\[YTS[^\]]*\]\s*$`)
+	reExt        = regexp.MustCompile(`(?i)\.(mkv|mp4|avi|iso|zip|rar)$`)
+)
+
+// tidy decodes HTML entities and stray escapes some indexes leave in names.
+func tidy(t string) string {
+	t = html.UnescapeString(t)
+	t = strings.ReplaceAll(t, `\'`, "'")
+	return strings.Join(strings.Fields(t), " ")
+}
+
+// cleanTitle drops index-added noise (site prefixes, YTS tags, file extensions).
+func cleanTitle(t string) string {
+	t = reSitePrefix.ReplaceAllString(t, "")
+	t = reYTSTag.ReplaceAllString(t, "")
+	t = reExt.ReplaceAllString(t, "")
+	return strings.TrimSpace(t)
+}
+
+// Search runs the providers concurrently; failing providers are reported, not fatal.
+func Search(o SearchOpts) ([]Result, map[string]string) {
+	o.Query = strings.TrimSpace(o.Query)
+	o.Type = normType(o.Type)
+	ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
 	defer cancel()
+	ps := append([]provider{}, coreProviders...)
+	if o.More {
+		ps = append(ps, extraProviders...)
+	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	var all []Result
 	errs := map[string]string{}
-	for _, p := range providers {
+	coreOK := false
+	qw := words(o.Query)
+	for _, p := range ps {
 		wg.Add(1)
 		go func(p provider) {
 			defer wg.Done()
-			r, err := p.fn(ctx, q)
+			r, err := p.fn(ctx, o)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
 				errs[p.name] = err.Error()
 				return
 			}
-			all = append(all, r...)
+			if p.name == "apibay" || p.name == "knaben" {
+				coreOK = true
+			}
+			for _, x := range r {
+				x.Title = tidy(x.Title)
+				if matchesAll(x.Title, qw) {
+					all = append(all, x)
+				}
+			}
 		}(p)
 	}
 	wg.Wait()
-	sort.SliceStable(all, func(i, j int) bool { return all[i].Seeds > all[j].Seeds })
-	return all, errs
+	// de-duplicate by info-hash; first provider in core order (apibay) wins, then higher seeds
+	byHash := map[string]int{}
+	var out []Result
+	for _, x := range all {
+		h := strings.ToLower(x.Hash)
+		if h != "" {
+			if i, ok := byHash[h]; ok {
+				if out[i].Source != tpbName && x.Source == tpbName {
+					out[i] = x
+				}
+				continue
+			}
+			byHash[h] = len(out)
+		}
+		out = append(out, x)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Seeds > out[j].Seeds })
+	// one of the two Pirate Bay routes failing is normal (apibay is often blocked): only report
+	// them when neither answered
+	if coreOK {
+		delete(errs, "apibay")
+		delete(errs, "knaben")
+	}
+	return out, errs
 }
 
 func magnetFor(hash, name string) string {
@@ -91,36 +221,12 @@ func magnetFor(hash, name string) string {
 	return b.String()
 }
 
-func atoi(s string) int     { n, _ := strconv.Atoi(s); return n }
-func atoi64(s string) int64 { n, _ := strconv.ParseInt(s, 10, 64); return n }
-
-func searchApibay(ctx context.Context, q string) ([]Result, error) {
-	var rows []struct {
-		Name     string `json:"name"`
-		InfoHash string `json:"info_hash"`
-		Seeders  string `json:"seeders"`
-		Leechers string `json:"leechers"`
-		NumFiles string `json:"num_files"`
-		Size     string `json:"size"`
-		Added    string `json:"added"`
-	}
-	if err := getJSON(ctx, "https://apibay.org/q.php?cat=0&q="+url.QueryEscape(q), &rows); err != nil {
-		return nil, err
-	}
-	var out []Result
-	for _, r := range rows {
-		if r.InfoHash == "" || strings.Trim(r.InfoHash, "0") == "" {
-			continue // "No results returned" placeholder
-		}
-		out = append(out, Result{Title: r.Name, Magnet: magnetFor(r.InfoHash, r.Name), Size: atoi64(r.Size),
-			Seeds: atoi(r.Seeders), Leech: atoi(r.Leechers), Files: atoi(r.NumFiles),
-			Date: atoi64(r.Added), Source: "apibay"})
-	}
-	return out, nil
-}
-
-func searchArchive(ctx context.Context, q string) ([]Result, error) {
+func searchArchive(ctx context.Context, o SearchOpts) ([]Result, error) {
+	q := o.Query
 	qq := fmt.Sprintf(`(%s) AND format:"Archive BitTorrent"`, q)
+	if mt := map[string]string{"audio": "audio", "video": "movies", "ebook": "texts", "software": "software"}[o.Type]; mt != "" {
+		qq += " AND mediatype:" + mt
+	}
 	u := "https://archive.org/advancedsearch.php?rows=30&output=json&sort[]=downloads+desc" +
 		"&fl[]=identifier&fl[]=title&fl[]=item_size&fl[]=publicdate&q=" + url.QueryEscape(qq)
 	var resp struct {
@@ -159,7 +265,201 @@ func searchArchive(ctx context.Context, q string) ([]Result, error) {
 	return out, nil
 }
 
-func searchYTS(ctx context.Context, q string) ([]Result, error) {
+func parseSize(s string) int64 {
+	f := strings.Fields(s)
+	if len(f) != 2 {
+		return 0
+	}
+	v, err := strconv.ParseFloat(f[0], 64)
+	if err != nil {
+		return 0
+	}
+	mult := map[string]float64{"Bytes": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40}[f[1]]
+	return int64(v * mult)
+}
+
+func atoi(s string) int     { n, _ := strconv.Atoi(s); return n }
+func atoi64(s string) int64 { n, _ := strconv.ParseInt(s, 10, 64); return n }
+
+func searchApibay(ctx context.Context, o SearchOpts) ([]Result, error) {
+	// apibay is often slow or blocked; give up early so the mirror can answer
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	var rows []struct {
+		Name     string `json:"name"`
+		InfoHash string `json:"info_hash"`
+		Seeders  string `json:"seeders"`
+		Leechers string `json:"leechers"`
+		NumFiles string `json:"num_files"`
+		Size     string `json:"size"`
+		Added    string `json:"added"`
+	}
+	if err := getJSON(ctx, "https://apibay.org/q.php?cat="+apibayCat[o.Type]+"&q="+url.QueryEscape(o.Query), &rows); err != nil {
+		return nil, err
+	}
+	var out []Result
+	for _, r := range rows {
+		if r.InfoHash == "" || strings.Trim(r.InfoHash, "0") == "" {
+			continue // "No results returned" placeholder
+		}
+		out = append(out, Result{Title: r.Name, Hash: r.InfoHash, Magnet: magnetFor(r.InfoHash, r.Name), Size: atoi64(r.Size),
+			Seeds: atoi(r.Seeders), Leech: atoi(r.Leechers), Files: atoi(r.NumFiles),
+			Date: atoi64(r.Added), Source: tpbName})
+	}
+	return out, nil
+}
+
+type knabenHit struct {
+	Title    string `json:"title"`
+	Hash     string `json:"hash"`
+	Magnet   string `json:"magnetUrl"`
+	Bytes    int64  `json:"bytes"`
+	Seeders  int    `json:"seeders"`
+	Peers    int    `json:"peers"`
+	Date     string `json:"date"`
+	Tracker  string `json:"tracker"`
+	Category string `json:"category"`
+}
+
+func knabenQuery(ctx context.Context, o SearchOpts) ([]knabenHit, error) {
+	req := map[string]any{
+		"search_type": "100%", "search_field": "title", "query": o.Query,
+		"order_by": "seeders", "order_direction": "desc", "from": 0, "size": 150,
+		"hide_unsafe": false, "hide_xxx": true,
+	}
+	if c := knabenCat[o.Type]; c != nil {
+		req["categories"] = c
+	}
+	b, _ := json.Marshal(req)
+	raw, err := doReq(ctx, "POST", "https://api.knaben.org/v1", b, map[string]string{"Content-Type": "application/json"})
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Hits []knabenHit `json:"hits"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Hits, nil
+}
+
+func knabenResult(h knabenHit, src string) (Result, bool) {
+	hash := strings.ToUpper(h.Hash)
+	mag := h.Magnet
+	if hash == "" && mag != "" {
+		if i := strings.Index(strings.ToLower(mag), "btih:"); i >= 0 && len(mag) >= i+45 {
+			hash = strings.ToUpper(mag[i+5 : i+45])
+		}
+	}
+	if len(hash) != 40 {
+		return Result{}, false // no usable info-hash (some indexes only give redirect links)
+	}
+	if mag == "" {
+		mag = magnetFor(hash, h.Title)
+	}
+	var ts int64
+	if t, err := time.Parse(time.RFC3339, h.Date); err == nil {
+		ts = t.Unix()
+	}
+	return Result{Title: h.Title, Hash: hash, Magnet: mag, Size: h.Bytes, Seeds: h.Seeders, Leech: h.Peers,
+		Date: ts, Source: src, Category: h.Category}, true
+}
+
+// catDenied drops hits whose category clearly belongs to another type (Knaben files some
+// items under several parents, so the server-side filter alone can let strays through).
+func catDenied(typ, cat string) bool {
+	c := strings.ToLower(cat)
+	has := func(prefixes ...string) bool {
+		for _, p := range prefixes {
+			if strings.HasPrefix(c, p) {
+				return true
+			}
+		}
+		return false
+	}
+	switch typ {
+	case "audio":
+		return !strings.Contains(c, "audio")
+	case "video":
+		return has("audio", "books", "pc", "console")
+	case "ebook":
+		return has("movies", "tv", "audio", "pc", "console", "anime")
+	case "software":
+		return has("movies", "tv", "audio", "books", "console", "anime") || strings.Contains(c, "games")
+	}
+	return false
+}
+
+func isGame(cat string) bool { return strings.Contains(strings.ToLower(cat), "games") }
+
+func searchKnabenTPB(ctx context.Context, o SearchOpts) ([]Result, error) {
+	hits, err := knabenQuery(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	var out []Result
+	for _, h := range hits {
+		if h.Tracker != tpbName || catDenied(o.Type, h.Category) {
+			continue
+		}
+		if r, ok := knabenResult(h, tpbName); ok {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func searchKnabenOthers(ctx context.Context, o SearchOpts) ([]Result, error) {
+	hits, err := knabenQuery(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	var out []Result
+	for _, h := range hits {
+		if h.Tracker == tpbName || h.Tracker == "RuTracker.org" || catDenied(o.Type, h.Category) {
+			continue
+		}
+		if r, ok := knabenResult(h, h.Tracker); ok {
+			r.Title = cleanTitle(r.Title)
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func searchTorrentsCSV(ctx context.Context, o SearchOpts) ([]Result, error) {
+	if o.Type != "" && o.Type != "video" {
+		return nil, fmt.Errorf("no category support")
+	}
+	var resp struct {
+		Torrents []struct {
+			Hash    string `json:"infohash"`
+			Name    string `json:"name"`
+			Size    int64  `json:"size_bytes"`
+			Seeders int    `json:"seeders"`
+			Leech   int    `json:"leechers"`
+			Created int64  `json:"created_unix"`
+		} `json:"torrents"`
+	}
+	if err := getJSON(ctx, "https://torrents-csv.com/service/search?size=100&q="+url.QueryEscape(o.Query), &resp); err != nil {
+		return nil, err
+	}
+	var out []Result
+	for _, t := range resp.Torrents {
+		name := cleanTitle(t.Name)
+		out = append(out, Result{Title: name, Hash: strings.ToUpper(t.Hash), Magnet: magnetFor(t.Hash, name), Size: t.Size,
+			Seeds: t.Seeders, Leech: t.Leech, Date: t.Created, Source: "torrents-csv"})
+	}
+	return out, nil
+}
+
+var ytsHosts = []string{"yts.bz", "yts.mx", "yts.lt"}
+
+func searchYTS(ctx context.Context, o SearchOpts) ([]Result, error) {
+	if o.Type != "" && o.Type != "video" {
+		return nil, fmt.Errorf("video only")
+	}
 	var resp struct {
 		Data struct {
 			Movies []struct {
@@ -176,22 +476,31 @@ func searchYTS(ctx context.Context, q string) ([]Result, error) {
 			} `json:"movies"`
 		} `json:"data"`
 	}
-	if err := getJSON(ctx, "https://yts.mx/api/v2/list_movies.json?limit=20&query_term="+url.QueryEscape(q), &resp); err != nil {
+	var err error
+	for _, h := range ytsHosts { // some hosts are blocked by DNS or ISP; try the next one
+		var r2 = resp
+		err = getJSON(ctx, "https://"+h+"/api/v2/list_movies.json?limit=20&query_term="+url.QueryEscape(o.Query), &r2)
+		if err == nil {
+			resp = r2
+			break
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	var out []Result
 	for _, m := range resp.Data.Movies {
 		for _, t := range m.Tors {
-			name := fmt.Sprintf("%s [%s %s] [YTS]", m.Title, t.Quality, t.Type)
-			out = append(out, Result{Title: name, Magnet: magnetFor(t.Hash, name), Size: t.Size,
+			name := fmt.Sprintf("%s [%s] [%s]", m.Title, t.Quality, t.Type)
+			out = append(out, Result{Title: name, Hash: strings.ToUpper(t.Hash), Magnet: magnetFor(t.Hash, name), Size: t.Size,
 				Seeds: t.Seeds, Leech: t.Peers, Date: m.Date, Source: "yts"})
 		}
 	}
 	return out, nil
 }
 
-func searchNyaa(ctx context.Context, q string) ([]Result, error) {
-	req, _ := http.NewRequestWithContext(ctx, "GET", "https://nyaa.si/?page=rss&s=seeders&o=desc&q="+url.QueryEscape(q), nil)
+func searchNyaa(ctx context.Context, o SearchOpts) ([]Result, error) {
+	req, _ := http.NewRequestWithContext(ctx, "GET", "https://nyaa.si/?page=rss&s=seeders&o=desc&q="+url.QueryEscape(o.Query), nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0 SwiftTorr/1.0")
 	resp, err := searchClient.Do(req)
 	if err != nil {
@@ -221,22 +530,8 @@ func searchNyaa(ctx context.Context, q string) ([]Result, error) {
 		if t, err := time.Parse(time.RFC1123Z, it.PubDate); err == nil {
 			ts = t.Unix()
 		}
-		out = append(out, Result{Title: it.Title, Magnet: magnetFor(it.Hash, it.Title), Size: parseSize(it.SizeStr),
+		out = append(out, Result{Title: it.Title, Hash: strings.ToUpper(it.Hash), Magnet: magnetFor(it.Hash, it.Title), Size: parseSize(it.SizeStr),
 			Seeds: atoi(it.Seeders), Leech: atoi(it.Leechers), Date: ts, Source: "nyaa"})
 	}
 	return out, nil
-}
-
-// parseSize turns "1.4 GiB" style strings into bytes.
-func parseSize(s string) int64 {
-	f := strings.Fields(s)
-	if len(f) != 2 {
-		return 0
-	}
-	v, err := strconv.ParseFloat(f[0], 64)
-	if err != nil {
-		return 0
-	}
-	mult := map[string]float64{"Bytes": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40}[f[1]]
-	return int64(v * mult)
 }
