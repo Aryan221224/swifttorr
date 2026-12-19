@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SwiftTorr</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:#fff;--side:#f1f1f3;--bar:#ececee;--line:#e5e5ea;--line2:#d8d8de;--text:#1d1d1f;--mute:#86868b;--acc:#007aff;--accT:#fff;--hover:#0000000a;--track:#e5e5ea;--ok:#30b350;--warn:#ff9f0a;--bad:#ff3b30;--card:#fff;--sh:0 10px 40px #00000030,0 0 0 .5px #0002}
+@media(prefers-color-scheme:dark){:root{--bg:#1e1e20;--side:#2a2a2d;--bar:#2d2d30;--line:#3a3a3e;--line2:#48484d;--text:#f2f2f4;--mute:#98989f;--acc:#0a84ff;--hover:#ffffff0f;--track:#3a3a3e;--ok:#32d74b;--warn:#ff9f0a;--bad:#ff453a;--card:#2c2c2f;--sh:0 12px 44px #000a,0 0 0 .5px #fff2}}
+*{box-sizing:border-box;-webkit-font-smoothing:antialiased}
+html,body{height:100%;margin:0}
+body{font:13px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--text);display:flex;flex-direction:column;overflow:hidden;user-select:none;letter-spacing:-.003em}
+button,input,select,textarea{font:inherit;color:inherit}
+::-webkit-scrollbar{width:12px;height:12px}::-webkit-scrollbar-thumb{background:#8884;border-radius:8px;border:3px solid transparent;background-clip:content-box}::-webkit-scrollbar-thumb:hover{background:#8887;background-clip:content-box;border:3px solid transparent}::-webkit-scrollbar-track{background:transparent}
+button{background:var(--card);border:.5px solid var(--line2);border-radius:7px;padding:4px 12px;cursor:default;box-shadow:0 .5px 1px #0000001a;transition:background .12s}
+button:hover:not(:disabled){background:var(--hover)}button:active:not(:disabled){filter:brightness(.94)}button:disabled{opacity:.35}
+button.primary{background:var(--acc);border-color:transparent;color:#fff;box-shadow:0 .5px 1px #0003}
+button.primary:hover:not(:disabled){background:var(--acc);filter:brightness(1.08)}
+button.danger{color:var(--bad)}
+input[type=text],input[type=number],textarea{background:var(--card);border:.5px solid var(--line2);border-radius:7px;padding:4px 9px;user-select:text;box-shadow:inset 0 .5px 1px #0000000d}
+input:focus,textarea:focus{outline:3px solid color-mix(in srgb,var(--acc) 35%,transparent);outline-offset:-1px;border-color:var(--acc)}
+input[type=checkbox]{accent-color:var(--acc);width:15px;height:15px;margin:0}
+svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+#toolbar{display:flex;gap:10px;align-items:center;padding:8px 14px;background:var(--bar);border-bottom:.5px solid var(--line2)}
+#toolbar .grp{display:flex}#toolbar .grp button{border-radius:0;margin-left:-.5px;padding:4px 11px;display:flex;align-items:center;gap:5px}
+#toolbar .grp button:first-child{border-radius:7px 0 0 7px;margin:0}#toolbar .grp button:last-child{border-radius:0 7px 7px 0}
+#toolbar>button{display:flex;align-items:center;gap:5px}
+#toolbar .sp{flex:1}
+.sf{position:relative;width:230px}.sf svg{position:absolute;left:8px;top:7px;width:14px;height:14px;color:var(--mute)}
+#qbox{width:100%;padding-left:28px;border-radius:8px;background:var(--hover);border-color:transparent;box-shadow:none}
+#qbox:focus{background:var(--card);border-color:var(--acc)}
+#main{flex:1;display:flex;min-height:0}
+#side{width:196px;background:var(--side);border-right:.5px solid var(--line2);padding:10px 8px;flex:none;overflow:auto}
+#side h6{margin:12px 10px 4px;font-size:11px;font-weight:600;color:var(--mute);letter-spacing:.01em}
+#side .nav{display:flex;align-items:center;gap:8px;padding:5px 10px;border-radius:7px;cursor:default}
+#side .nav svg{color:var(--acc)}#side .nav .l{flex:1}
+#side .nav:hover{background:var(--hover)}
+#side .nav.on{background:color-mix(in srgb,var(--text) 11%,transparent);font-weight:500}
+#side .nav span{color:var(--mute);font-size:12px;font-variant-numeric:tabular-nums}
+#content{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bg)}
+.view{display:none;flex:1;min-height:0;flex-direction:column}.view.on{display:flex}
+#tbl{flex:1;overflow:auto;min-height:80px;padding:0 8px 6px}
+table{border-collapse:separate;border-spacing:0;width:100%;table-layout:fixed}
+th{position:sticky;top:0;z-index:2;background:var(--bg);text-align:left;font-weight:500;font-size:11.5px;color:var(--mute);padding:7px 8px;border-bottom:.5px solid var(--line);cursor:default;white-space:nowrap;overflow:hidden}
+th:hover{color:var(--text)}
+th.s{color:var(--text)}th.s::after{content:" ⌃";font-size:10px}th.s.d::after{content:" ⌄"}
+td{padding:6px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+tr.row td:first-child{border-radius:7px 0 0 7px;font-weight:500}tr.row td:last-child{border-radius:0 7px 7px 0}
+tr.row:nth-child(even) td{background:color-mix(in srgb,var(--text) 3%,transparent)}
+tr.row:hover td{background:var(--hover)}
+tr.row.sel td{background:var(--acc);color:var(--accT)}
+tr.row.sel .mute,tr.row.sel td.st{color:#ffffffd0}
+td.num,th.num{text-align:right}
+.bar{position:relative;height:5px;background:var(--track);border-radius:3px;margin:0 46px 0 0}
+.bar i{position:absolute;inset:0 auto 0 0;background:var(--acc);border-radius:3px;transition:width .6s linear}
+.bar b{position:absolute;left:100%;margin-left:8px;top:-5px;width:40px;font-size:11px;font-weight:400;line-height:15px;color:var(--mute);white-space:nowrap}
+.bar.seeding i{background:var(--ok)}.bar.paused i,.bar.queued i{background:var(--mute)}.bar.metadata i{background:var(--warn)}
+tr.sel .bar{background:#ffffff40}tr.sel .bar i{background:#fff}tr.sel .bar b{color:#ffffffd0}
+.st-downloading{color:var(--acc)}.st-seeding,.st-finished{color:var(--ok)}.st-paused,.st-queued{color:var(--mute)}.st-metadata{color:var(--warn)}
+#empty{display:none;text-align:center;color:var(--mute);padding:70px 20px;line-height:1.9}
+#empty svg{width:46px;height:46px;stroke-width:1.1;color:var(--mute);opacity:.55;margin-bottom:6px}
+#empty b{color:var(--text);font-size:17px;font-weight:600;display:block}
+#detail{height:232px;border-top:.5px solid var(--line2);background:var(--bg);display:flex;flex-direction:column;flex:none}
+#dtabs{display:flex;gap:0;padding:7px 12px;border-bottom:.5px solid var(--line)}
+#dtabs{align-items:center}
+#dtabs .seg{display:flex;background:var(--track);border-radius:7px;padding:2px}
+#dtabs .seg div{padding:2px 16px;border-radius:5px;cursor:default;color:var(--text);font-size:12px}
+#dtabs .seg div.on{background:var(--card);box-shadow:0 .5px 2px #0003;font-weight:500}
+#dbody{flex:1;overflow:auto;padding:4px 8px}
+#dbody td{padding:5px 8px;border-bottom:.5px solid var(--line)}
+#dbody .info{padding:10px 14px;display:grid;grid-template-columns:140px 1fr;gap:6px 12px;user-select:text}
+#dbody .info div:nth-child(odd){color:var(--mute);text-align:right}
+#dbody .info div{overflow-wrap:anywhere}
+#status{display:flex;gap:18px;padding:5px 14px;background:var(--bar);border-top:.5px solid var(--line2);color:var(--mute);font-size:12px;font-variant-numeric:tabular-nums}
+#status .sp{flex:1}
+.sheet{padding:26px 34px;overflow:auto;max-width:780px}
+.sheet h2{margin:0 0 16px;font-size:20px;font-weight:600;letter-spacing:-.02em}
+.sheet .g{display:grid;grid-template-columns:210px 1fr;gap:11px 16px;align-items:center;margin-bottom:14px;padding:14px 16px;background:var(--side);border-radius:10px}
+.sheet .g>div:nth-child(odd){text-align:right;color:var(--mute)}
+.sheet label.c{display:flex;gap:9px;align-items:center;padding:5px 2px}
+.sheet .note{color:var(--mute);font-size:12px;margin:2px 0 8px}
+.sheet hr{border:0;border-top:.5px solid var(--line);margin:18px 0}
+.results td.t{white-space:normal;font-weight:500}
+.results tr:hover td{background:var(--hover)}
+#menu{position:fixed;display:none;background:color-mix(in srgb,var(--card) 92%,transparent);backdrop-filter:blur(20px) saturate(1.6);border-radius:10px;box-shadow:var(--sh);padding:5px;z-index:50;min-width:230px}
+#menu div{padding:4px 12px;border-radius:5px;cursor:default}#menu div:hover{background:var(--acc);color:#fff}
+#menu hr{border:0;border-top:.5px solid var(--line2);margin:5px 6px}
+#menu .bad{color:var(--bad)}#menu .bad:hover{color:#fff;background:var(--bad)}
+dialog{border:0;border-radius:14px;background:var(--card);color:var(--text);padding:22px;width:540px;max-width:92vw;box-shadow:var(--sh)}
+dialog::backdrop{background:#0000004d}
+dialog h3{margin:0 0 4px;font-size:15px;font-weight:600}dialog textarea{width:100%;height:116px;resize:none;font-family:ui-monospace,"SF Mono",Consolas,monospace;font-size:12px}
+dialog .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+#drop{position:fixed;inset:10px;display:none;align-items:center;justify-content:center;background:color-mix(in srgb,var(--acc) 82%,transparent);border:2px dashed #fff9;border-radius:16px;color:#fff;font-size:20px;font-weight:600;z-index:99}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:42px;display:flex;flex-direction:column;gap:6px;align-items:center;z-index:60}
+#toast div{background:color-mix(in srgb,var(--text) 88%,transparent);color:var(--bg);padding:7px 16px;border-radius:20px;box-shadow:0 4px 18px #0004;font-size:12.5px;animation:pop .18s ease-out}
+@keyframes pop{from{opacity:0;transform:translateY(6px)}}
+.mini{color:var(--mute);font-size:12px}
+a.lnk{color:var(--acc);cursor:default}a.lnk:hover{text-decoration:underline}
+tr.sel a.lnk{color:#fff}
+</style>
+</head>
+<body>
+<div id="toolbar">
+  <button class="primary" id="bAdd" title="Add torrent (Ctrl+N)"><svg class="i" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>Add</button>
+  <div class="grp">
+    <button id="bResume" title="Resume"><svg class="i" viewBox="0 0 16 16"><path d="M5 3.5v9l7-4.5z" fill="currentColor"/></svg></button>
+    <button id="bPause" title="Pause (Space)"><svg class="i" viewBox="0 0 16 16"><path d="M5.5 3.5v9M10.5 3.5v9" stroke-width="2"/></svg></button>
+    <button id="bRemove" class="danger" title="Remove (Delete)"><svg class="i" viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg></button>
+  </div>
+  <span class="sp"></span>
+  <div class="sf"><svg class="i" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input type="text" id="qbox" placeholder="Filter  (Ctrl+F)"></div>
+</div>
+<div id="main">
+  <div id="side">
+    <h6>Library</h6>
+    <div class="nav on" data-f="all"><svg class="i" viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h10"/></svg><b class="l" style="font-weight:inherit">All</b><span id="c-all">0</span></div>
+    <div class="nav" data-f="downloading"><svg class="i" viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7.5L8 11l3.5-3.5M3 13.5h10"/></svg><b class="l" style="font-weight:inherit">Downloading</b><span id="c-downloading">0</span></div>
+    <div class="nav" data-f="seeding"><svg class="i" viewBox="0 0 16 16"><path d="M8 13.5v-8M4.5 8.5L8 5l3.5 3.5M3 2.5h10"/></svg><b class="l" style="font-weight:inherit">Seeding</b><span id="c-seeding">0</span></div>
+    <div class="nav" data-f="done"><svg class="i" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M5.5 8.2l1.8 1.8 3.2-3.6"/></svg><b class="l" style="font-weight:inherit">Completed</b><span id="c-done">0</span></div>
+    <div class="nav" data-f="paused"><svg class="i" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M6.7 6v4M9.3 6v4"/></svg><b class="l" style="font-weight:inherit">Paused</b><span id="c-paused">0</span></div>
+    <h6>Discover</h6>
+    <div class="nav" data-v="search"><svg class="i" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><b class="l" style="font-weight:inherit">Search</b></div>
+    <h6>App</h6>
+    <div class="nav" data-v="settings"><svg class="i" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1"/></svg><b class="l" style="font-weight:inherit">Settings</b></div>
+  </div>
+  <div id="content">
+    <div class="view on" id="v-list">
+      <div id="tbl">
+        <table id="t"><colgroup><col><col style="width:82px"><col style="width:190px"><col style="width:108px"><col style="width:92px"><col style="width:92px"><col style="width:74px"><col style="width:76px"></colgroup>
+        <thead><tr>
+          <th data-k="name">Name</th><th data-k="size" class="num">Size</th><th data-k="progress">Progress</th><th data-k="state">Status</th>
+          <th data-k="down" class="num">↓ Speed</th><th data-k="up" class="num">↑ Speed</th><th data-k="peers" class="num">Peers</th><th data-k="eta" class="num">ETA</th>
+        </tr></thead><tbody id="tb"></tbody></table>
+        <div id="empty"><svg class="i" viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7.5L8 11l3.5-3.5M3 13.5h10"/></svg><b>No torrents yet</b>Paste a magnet link (Ctrl+V), drop a .torrent file here, or use <a class="lnk" id="eAdd">Add</a>.<br>You can also <a class="lnk" id="eSearch">search</a> from here.</div>
+      </div>
+      <div id="detail">
+        <div id="dtabs"><div class="seg"><div class="on" data-d="files">Files</div><div data-d="info">Details</div></div></div>
+        <div id="dbody"><div class="mini" style="padding:14px">Select a torrent to see its files.</div></div>
+      </div>
+    </div>
+    <div class="view" id="v-search">
+      <div style="padding:12px 14px;display:flex;gap:8px;background:var(--panel);border-bottom:1px solid var(--line)">
+        <input type="text" id="sq" placeholder="Search for torrents (e.g. ubuntu 24.04)" style="flex:1"><button class="primary" id="sGo">Search</button>
+      </div>
+      <div id="sres" style="flex:1;overflow:auto;background:var(--panel)"><div class="mini" style="padding:20px">Type a name and press Enter. Results come from several sources, sorted by seeders.</div></div>
+    </div>
+    <div class="view" id="v-settings"><div class="sheet" id="setbody"></div></div>
+  </div>
+</div>
+<div id="status"><span id="sDown">↓ 0 B/s</span><span id="sUp">↑ 0 B/s</span><span class="sp"></span><span id="sFree"></span><span id="sCount"></span></div>
+<div id="menu"></div><div id="toast"></div>
+<div id="drop">Drop .torrent files or magnet links to add</div>
+<dialog id="dlg"><h3>Add torrents</h3>
+  <div class="mini" style="margin-bottom:6px">Paste magnet links or .torrent URLs, one per line</div>
+  <textarea id="dtxt" placeholder="magnet:?xt=urn:btih:…"></textarea>
+  <div class="btns"><button id="dFile">Choose .torrent files…</button><span style="flex:1"></span><button id="dCancel">Cancel</button><button class="primary" id="dOk">Add</button></div>
+  <input type="file" id="fin" accept=".torrent,application/x-bittorrent" multiple hidden>
+</dialog>
+<script>
+"use strict";
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+// ---- auth token (arrives in the URL fragment, never sent to the server) ----
+let TOKEN=localStorage.getItem("swt")||"";
+{const m=location.hash.match(/t=([0-9a-f]+)/);if(m){TOKEN=m[1];localStorage.setItem("swt",TOKEN);history.replaceState(null,"",location.pathname)}}
+async function api(path,opt={}){
+  const o={method:opt.body!==undefined?"POST":(opt.method||"GET"),headers:{"X-Token":TOKEN}};
+  if(opt.body instanceof Blob||opt.body instanceof ArrayBuffer){o.body=opt.body;o.headers["Content-Type"]="application/x-bittorrent"}
+  else if(opt.body!==undefined){o.body=JSON.stringify(opt.body);o.headers["Content-Type"]="application/json"}
+  const r=await fetch(path,o);let j=null;try{j=await r.json()}catch(e){}
+  if(!r.ok)throw new Error((j&&j.error)||("HTTP "+r.status));return j}
+function toast(t,bad){const d=document.createElement("div");d.textContent=t;if(bad)d.style.background="var(--bad)",d.style.color="#fff";$("#toast").append(d);setTimeout(()=>d.remove(),bad?6000:3000)}
+const fmtB=n=>{if(n<1024)return n.toFixed(0)+" B";const u=["KB","MB","GB","TB"];let i=-1;do{n/=1024;i++}while(n>=1024&&i<3);return n.toFixed(n<10?2:1)+" "+u[i]};
+const fmtS=n=>n>0?fmtB(n)+"/s":"";
+const fmtT=s=>{if(!s||s<0)return"";if(s>864000)return"∞";const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?h+"h "+m+"m":m?m+"m "+Math.floor(s%60)+"s":Math.floor(s)+"s"};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+// ---- state ----
+let S={torrents:[],settings:{},down:0,up:0,free:0},filter="all",sortK="added",sortD=false,sel=new Set(),lastSel=null,detailTab="files",needle="";
+const rowCache=new Map();
+const stateGroup=t=>t.state==="paused"?"paused":(t.state==="seeding"||t.state==="finished")?"done":"downloading";
+function matches(t){
+  if(needle&&!t.name.toLowerCase().includes(needle))return false;
+  switch(filter){case"all":return true;case"downloading":return t.state==="downloading"||t.state==="metadata"||t.state==="queued";
+    case"seeding":return t.state==="seeding";case"done":return t.state==="seeding"||t.state==="finished";case"paused":return t.state==="paused"}return true}
+function sorted(){const a=S.torrents.filter(matches);const k=sortK;
+  a.sort((x,y)=>{let r=(typeof x[k]==="string")?x[k].localeCompare(y[k]):(x[k]-y[k]);return sortD?-r:r});return a}
+const STL={downloading:"Downloading",seeding:"Seeding",paused:"Paused",queued:"Queued",metadata:"Metadata",finished:"Finished"};
+
+function render(){
+  const list=sorted(),tb=$("#tb");
+  const counts={all:S.torrents.length,downloading:0,seeding:0,done:0,paused:0};
+  for(const t of S.torrents){if(t.state==="paused")counts.paused++;else if(t.state==="seeding"||t.state==="finished"){counts.done++;if(t.state==="seeding")counts.seeding++}else counts.downloading++}
+  for(const k in counts)$("#c-"+k).textContent=counts[k];
+  $("#empty").style.display=S.torrents.length?"none":"block";
+  const keep=new Set(list.map(t=>t.hash));
+  for(const [h,tr] of rowCache)if(!keep.has(h)){tr.remove();rowCache.delete(h)}
+  let prev=null;
+  for(const t of list){
+    let tr=rowCache.get(t.hash);
+    if(!tr){tr=document.createElement("tr");tr.className="row";tr.dataset.h=t.hash;
+      tr.innerHTML='<td class="n"></td><td class="num sz"></td><td><div class="bar"><i></i><b></b></div></td><td class="st"></td><td class="num dn"></td><td class="num upx"></td><td class="num pr"></td><td class="num eta"></td>';
+      rowCache.set(t.hash,tr)}
+    tr.classList.toggle("sel",sel.has(t.hash));
+    const c=tr.children;
+    const nm=(t.sequential?"⇣ ":"")+t.name;if(c[0].textContent!==nm){c[0].textContent=nm;c[0].title=t.name+(t.err?"\n"+t.err:"")}
+    c[1].textContent=t.hasInfo?fmtB(t.size):"";
+    const bar=c[2].firstChild;bar.className="bar "+t.state;bar.firstChild.style.width=(t.progress*100).toFixed(1)+"%";bar.lastChild.textContent=t.hasInfo?(t.progress*100).toFixed(1)+"%":"";
+    c[3].textContent=STL[t.state]||t.state;c[3].className="st st-"+t.state;
+    c[4].textContent=fmtS(t.down);c[5].textContent=fmtS(t.up);c[6].textContent=t.state==="paused"?"":t.seeds+" / "+t.peers;c[7].textContent=fmtT(t.eta);
+    const want=prev?prev.nextSibling:tb.firstChild;if(want!==tr)tb.insertBefore(tr,want);prev=tr}
+  document.title=(S.down>0||S.up>0)?`↓ ${fmtB(S.down)}/s  ↑ ${fmtB(S.up)}/s — SwiftTorr`:"SwiftTorr";
+  $("#sDown").textContent="↓ "+fmtB(S.down)+"/s";$("#sUp").textContent="↑ "+fmtB(S.up)+"/s";
+  $("#sFree").textContent=S.free>0?"Free disk: "+fmtB(S.free):"";
+  $("#sCount").textContent=S.torrents.length+" torrent"+(S.torrents.length===1?"":"s")+" · port "+S.port;
+  const has=sel.size>0;["#bPause","#bResume","#bRemove"].forEach(b=>$(b).disabled=!has);
+  renderDetailHeader();
+}
+let busy=false;
+async function poll(){if(busy)return;busy=true;try{S=await api("/api/state");for(const h of [...sel])if(!S.torrents.find(t=>t.hash===h))sel.delete(h);render();$("#conn")&&$("#conn").remove()}
+  catch(e){if(!$("#conn")){const d=document.createElement("div");d.id="conn";d.style.cssText="position:fixed;top:0;left:0;right:0;background:var(--bad);color:#fff;text-align:center;padding:4px;z-index:100";d.textContent="Lost connection to SwiftTorr (is it running in the tray?) — "+e.message;document.body.append(d)}}
+  busy=false}
+let timer=setInterval(poll,1000);
+document.addEventListener("visibilitychange",()=>{clearInterval(timer);timer=setInterval(poll,document.hidden?5000:1000);if(!document.hidden)poll()});
+
+// ---- selection / table interaction ----
+$("#tb").addEventListener("mousedown",e=>{
+  const tr=e.target.closest("tr.row");if(!tr)return;const h=tr.dataset.h;
+  if(e.button===2&&sel.has(h))return;
+  if(e.shiftKey&&lastSel){const hs=sorted().map(t=>t.hash),a=hs.indexOf(lastSel),b=hs.indexOf(h);if(a>=0&&b>=0){sel=new Set(hs.slice(Math.min(a,b),Math.max(a,b)+1))}}
+  else if(e.ctrlKey||e.metaKey){sel.has(h)?sel.delete(h):sel.add(h);lastSel=h}
+  else{sel=new Set([h]);lastSel=h}
+  render();detailKey=null;loadDetail()});
+$("#tbl").addEventListener("mousedown",e=>{if(e.target.id==="tbl"||e.target.id==="empty"){sel.clear();render();loadDetail()}});
+$("#tb").addEventListener("dblclick",e=>{const tr=e.target.closest("tr.row");if(tr)act("open",[tr.dataset.h])});
+$$("th").forEach(th=>th.onclick=()=>{const k=th.dataset.k;if(sortK===k)sortD=!sortD;else{sortK=k;sortD=false}
+  $$("th").forEach(x=>x.classList.remove("s","d"));th.classList.add("s");if(sortD)th.classList.add("d");render()});
+$$("#side .nav").forEach(n=>n.onclick=()=>{
+  $$("#side .nav").forEach(x=>x.classList.remove("on"));n.classList.add("on");
+  if(n.dataset.v){showView(n.dataset.v)}else{filter=n.dataset.f;showView("list");render()}});
+function showView(v){$$(".view").forEach(x=>x.classList.remove("on"));$("#v-"+v).classList.add("on");
+  if(v!=="list"){$$("#side .nav").forEach(x=>x.classList.toggle("on",x.dataset.v===v))}
+  if(v==="settings")buildSettings();if(v==="search")setTimeout(()=>$("#sq").focus(),30)}
+$("#qbox").oninput=e=>{needle=e.target.value.toLowerCase();render()};
+
+// ---- actions ----
+const selected=()=>[...sel];
+async function act(a,hs,extra={}){hs=hs||selected();if(!hs.length)return;
+  try{
+    if(a==="open"||a==="reveal"){await api(`/api/open?hash=${hs[0]}${a==="reveal"?"&reveal=1":""}`,{body:{}});return}
+    if(a==="copyMagnet"){const t=S.torrents.filter(x=>hs.includes(x.hash)).map(x=>x.magnet).join("\n");await navigator.clipboard.writeText(t);toast("Magnet link copied");return}
+    if(a==="remove"||a==="removeFiles"){
+      const n=hs.length,msg=a==="removeFiles"?`Remove ${n} torrent${n>1?"s":""} AND delete the downloaded files from disk?\nThis cannot be undone.`:`Remove ${n} torrent${n>1?"s":""} from the list? Downloaded files stay on disk.`;
+      if(!confirm(msg))return}
+    await api("/api/action",{body:{hashes:hs,action:a,...extra}});poll()}
+  catch(e){toast(e.message,true)}}
+$("#bPause").onclick=()=>act("pause");$("#bResume").onclick=()=>act("resume");$("#bRemove").onclick=()=>act("remove");
+
+// context menu
+$("#tb").addEventListener("contextmenu",e=>{e.preventDefault();const tr=e.target.closest("tr.row");if(!tr)return;
+  if(!sel.has(tr.dataset.h)){sel=new Set([tr.dataset.h]);render()}
+  const ts=S.torrents.filter(t=>sel.has(t.hash)),one=ts.length===1,t0=ts[0];
+  const items=[["Open",()=>act("open"),one],["Open containing folder",()=>act("reveal"),one],null,
+    ["Resume",()=>act("resume")],["Pause",()=>act("pause")],
+    [t0.sequential?"✓ Sequential download (for streaming)":"Sequential download (for streaming)",()=>act("sequential",null,{value:!t0.sequential}),one],
+    ["Force recheck",()=>act("recheck")],null,["Copy magnet link",()=>act("copyMagnet")],null,
+    ["Remove",()=>act("remove")],["Remove and delete files",()=>act("removeFiles"),true,"bad"]];
+  const m=$("#menu");m.innerHTML="";
+  for(const it of items){if(!it){m.append(document.createElement("hr"));continue}
+    if(it[2]===false)continue;const d=document.createElement("div");d.textContent=it[0];if(it[3])d.className=it[3];d.onclick=()=>{m.style.display="none";it[1]()};m.append(d)}
+  m.style.display="block";m.style.left=Math.min(e.clientX,innerWidth-m.offsetWidth-6)+"px";m.style.top=Math.min(e.clientY,innerHeight-m.offsetHeight-6)+"px"});
+document.addEventListener("mousedown",e=>{if(!e.target.closest("#menu"))$("#menu").style.display="none"});
+
+// ---- details panel ----
+let detailKey=null,files=[];
+$$("#dtabs .seg div").forEach(d=>d.onclick=()=>{detailTab=d.dataset.d;$$("#dtabs .seg div").forEach(x=>x.classList.toggle("on",x===d));detailKey=null;loadDetail()});
+function curT(){return sel.size===1?S.torrents.find(t=>t.hash===[...sel][0]):null}
+function renderDetailHeader(){const t=curT();if(detailTab==="info")renderInfo(t)}
+async function loadDetail(){
+  const t=curT(),body=$("#dbody");
+  if(!t){body.innerHTML='<div class="mini" style="padding:14px">'+(sel.size>1?sel.size+" torrents selected.":"Select a torrent to see its files.")+'</div>';files=[];return}
+  if(detailTab==="info"){renderInfo(t);return}
+  try{files=await api("/api/files?hash="+t.hash)}catch(e){return}
+  if(!files.length){body.innerHTML='<div class="mini" style="padding:14px">Waiting for metadata from peers…</div>';return}
+  const key=t.hash;const rows=files.map(f=>`<tr data-i="${f.index}"><td style="width:36px"><input type="checkbox" ${f.selected?"checked":""} data-i="${f.index}"></td><td title="${esc(f.path)}">${esc(f.path)}</td><td class="num" style="width:80px">${fmtB(f.size)}</td><td style="width:150px"><div class="bar"><i style="width:${f.size?(f.done/f.size*100):0}%"></i><b>${f.size?(f.done/f.size*100).toFixed(0):0}%</b></div></td><td style="width:210px">${f.media?`<a class="lnk" data-p="1" data-i="${f.index}">▶ Play</a> · <a class="lnk" data-c="1" data-i="${f.index}">Copy stream URL</a> · `:""}<a class="lnk" data-o="1" data-i="${f.index}">Open</a></td></tr>`).join("");
+  const sc=body.scrollTop;
+  body.innerHTML=`<table><colgroup><col style="width:36px"><col><col style="width:80px"><col style="width:150px"><col style="width:220px"></colgroup><tbody>${rows}</tbody></table>`;body.scrollTop=sc;detailKey=key;
+  body.querySelectorAll("input[type=checkbox]").forEach(cb=>cb.onchange=async()=>{
+    const skip=[...body.querySelectorAll("input[type=checkbox]")].filter(x=>!x.checked).map(x=>+x.dataset.i);
+    try{await api("/api/select",{body:{hash:t.hash,skip}});poll()}catch(e){toast(e.message,true)}});
+  body.querySelectorAll("a.lnk").forEach(a=>a.onclick=async()=>{const i=a.dataset.i,url=`${location.origin}/stream/${t.hash}/${i}?t=${TOKEN}`;
+    if(a.dataset.p){window.open(url,"_blank");toast("Streaming… (needs the file's first pieces; enable Sequential for best results)")}
+    else if(a.dataset.c){await navigator.clipboard.writeText(url);toast("Stream URL copied — paste into VLC / mpv (Media → Open Network Stream)")}
+    else{try{await api(`/api/open?hash=${t.hash}&idx=${i}`,{body:{}})}catch(e){toast(e.message,true)}}})}
+setInterval(()=>{if(detailTab==="files"&&curT()&&!document.hidden&&!document.activeElement.matches("#dbody input"))loadDetail()},2500);
+function renderInfo(t){const b=$("#dbody");if(!t){return}
+  const rows=[["Name",t.name],["Hash",t.hash],["Size",t.hasInfo?fmtB(t.size):"unknown (fetching metadata)"],["Downloaded",fmtB(t.done)],["Uploaded",fmtB(t.uploaded)],["Share ratio",t.ratio.toFixed(2)],
+    ["Seeds / peers connected",t.seeds+" / "+t.peers],["Added",new Date(t.added/1e6).toLocaleString()],["Magnet link",t.magnet]];
+  if(t.err)rows.push(["Error",t.err]);
+  b.innerHTML='<div class="info">'+rows.map(r=>`<div>${r[0]}</div><div>${esc(r[1])}</div>`).join("")+"</div>"}
+
+// ---- add dialog / paste / drop ----
+const dlg=$("#dlg");
+function openAdd(txt){$("#dtxt").value=txt||"";dlg.showModal();setTimeout(()=>$("#dtxt").focus(),30)}
+$("#bAdd").onclick=()=>openAdd();$("#eAdd").onclick=()=>openAdd();$("#eSearch").onclick=()=>showView("search");
+$("#dCancel").onclick=()=>dlg.close();
+$("#dOk").onclick=async()=>{const v=$("#dtxt").value.trim();if(!v){dlg.close();return}await addText(v);dlg.close()};
+$("#dFile").onclick=()=>$("#fin").click();
+$("#fin").onchange=async e=>{await addFiles(e.target.files);e.target.value="";dlg.close()};
+async function addText(v){try{const r=await api("/api/add",{body:{URI:v}});toast(r.added?`Added ${r.added} torrent${r.added>1?"s":""}`:"Already in the list");if(r.hash){sel=new Set([r.hash]);filter==="all"||(filter="all");}poll()}catch(e){toast(e.message,true)}}
+async function addFiles(fl){for(const f of fl){try{const b=await f.arrayBuffer();const r=await api("/api/add-file",{body:b});toast("Added "+f.name);if(r.hash)sel=new Set([r.hash])}catch(e){toast(f.name+": "+e.message,true)}}poll()}
+document.addEventListener("paste",e=>{if(e.target.matches("input,textarea"))return;const t=(e.clipboardData.getData("text")||"").trim();
+  if(/^(magnet:|https?:\/\/.+\.torrent)/i.test(t)){e.preventDefault();addText(t)}else if(e.clipboardData.files.length)addFiles(e.clipboardData.files)});
+let dragN=0;
+addEventListener("dragenter",e=>{e.preventDefault();dragN++;$("#drop").style.display="flex"});
+addEventListener("dragleave",e=>{dragN--;if(dragN<=0){dragN=0;$("#drop").style.display="none"}});
+addEventListener("dragover",e=>e.preventDefault());
+addEventListener("drop",async e=>{e.preventDefault();dragN=0;$("#drop").style.display="none";
+  const dt=e.dataTransfer;const txt=dt.getData("text/uri-list")||dt.getData("text/plain");
+  if(dt.files&&dt.files.length)await addFiles([...dt.files].filter(f=>f.name.toLowerCase().endsWith(".torrent")));
+  else if(txt)addText(txt)});
+
+// ---- search ----
+async function doSearch(){const q=$("#sq").value.trim();if(!q)return;const box=$("#sres");box.innerHTML='<div class="mini" style="padding:20px">Searching…</div>';
+  try{const r=await api("/api/search?q="+encodeURIComponent(q));
+    const errs=Object.entries(r.errors||{}).map(([k,v])=>`${k}: ${v}`).join(" · ");
+    if(!r.results.length){box.innerHTML=`<div class="mini" style="padding:20px">No results.${errs?"<br>Unavailable: "+esc(errs):""}</div>`;return}
+    box.innerHTML=`<table class="results"><colgroup><col><col style="width:80px"><col style="width:60px"><col style="width:60px"><col style="width:100px"><col style="width:90px"><col style="width:80px"></colgroup><thead><tr><th>Title</th><th class="num">Size</th><th class="num">Seeds</th><th class="num">Leech</th><th>Source</th><th>Date</th><th></th></tr></thead><tbody>`+
+      r.results.map((x,i)=>`<tr><td class="t">${esc(x.title)}</td><td class="num">${fmtB(x.size)}</td><td class="num" style="color:var(--ok)">${x.source==="archive.org"?"–":x.seeds}</td><td class="num">${x.source==="archive.org"?"–":x.leech}</td><td>${esc(x.source)}</td><td>${x.date?new Date(x.date*1000).toLocaleDateString():""}</td><td><button class="primary" data-i="${i}">Add</button></td></tr>`).join("")+
+      `</tbody></table>`+(errs?`<div class="mini" style="padding:8px 14px">Unavailable: ${esc(errs)}</div>`:"");
+    box.querySelectorAll("button[data-i]").forEach(b=>b.onclick=async()=>{const x=r.results[+b.dataset.i];b.disabled=true;b.textContent="…";await addText(x.magnet||x.torrentUrl);b.textContent="Added"})
+  }catch(e){box.innerHTML=`<div class="mini" style="padding:20px;color:var(--bad)">${esc(e.message)}</div>`}}
+$("#sGo").onclick=doSearch;$("#sq").onkeydown=e=>{if(e.key==="Enter")doSearch()};
+
+// ---- settings ----
+async function buildSettings(){
+  const s=S.settings;let sys={};try{sys=await api("/api/system")}catch(e){}
+  $("#setbody").innerHTML=`<h2>Settings</h2><div class="g"><div>Download folder</div><div style="display:flex;gap:6px"><input type="text" id="s_dir" style="flex:1" value="${esc(s.downloadDir)}"><button id="s_br">Browse…</button></div>
+  <div>Download limit (KB/s)</div><div><input type="number" id="s_dn" min="0" value="${s.downKBps}" style="width:110px"> <span class="mini">0 = unlimited</span></div>
+  <div>Upload limit (KB/s)</div><div><input type="number" id="s_up" min="0" value="${s.upKBps}" style="width:110px"> <span class="mini">0 = unlimited · if downloads crawl, cap at ~85% of your upstream</span></div>
+  <div>Max active downloads</div><div><input type="number" id="s_ma" min="1" max="50" value="${s.maxActive}" style="width:80px"> <span class="mini">others wait in the queue</span></div>
+  <div>Connections per torrent</div><div><input type="number" id="s_mc" min="10" max="500" value="${s.maxConns}" style="width:80px"> <span class="mini">100 balanced · 150–200 for fast links · too many can choke weak routers</span></div>
+  <div>Listening port</div><div><input type="number" id="s_pt" min="1024" max="65535" value="${s.listenPort}" style="width:100px"> <span class="mini">restart to apply · open it in your router/firewall for best speed</span></div></div>
+  <label class="c"><input type="checkbox" id="s_seed" ${s.seedAfter?"checked":""}> Keep seeding after a download finishes</label>
+  <label class="c"><input type="checkbox" id="s_tr" ${s.addTrackers?"checked":""}> Add public trackers to magnet links (finds peers faster)</label>
+  <label class="c"><input type="checkbox" id="s_sq" ${s.seqDefault?"checked":""}> Download new torrents sequentially (for watching while downloading)</label>
+  <div style="margin:14px 0"><button class="primary" id="s_save">Save settings</button></div><hr style="border:0;border-top:1px solid var(--line);margin:16px 0">
+  <h2 style="font-size:15px">Windows integration</h2>
+  <label class="c"><input type="checkbox" id="s_auto" ${sys.autostart?"checked":""}> Start SwiftTorr with Windows (minimized to the tray)</label>
+  <div class="note">Closing this window keeps downloads running in the tray. Use the tray icon → Quit (or the button below) to exit completely.</div>
+  <div style="margin:8px 0;display:flex;gap:8px"><button id="s_reg">Make SwiftTorr the default for magnet links &amp; .torrent files</button><button class="danger" id="s_quit">Quit SwiftTorr</button></div>
+  <div class="note">Shortcuts: Ctrl+V add magnet · Ctrl+N add dialog · Ctrl+F search · Space pause/resume · Delete remove · Enter open · Ctrl+A select all</div>`;
+  $("#s_br").onclick=async()=>{try{const r=await api("/api/pick-folder",{body:{}});if(r.path)$("#s_dir").value=r.path}catch(e){toast(e.message,true)}};
+  $("#s_save").onclick=async()=>{const n=id=>+$(id).value||0;
+    try{await api("/api/settings",{body:{downloadDir:$("#s_dir").value,downKBps:n("#s_dn"),upKBps:n("#s_up"),maxActive:n("#s_ma"),maxConns:n("#s_mc"),listenPort:n("#s_pt"),seedAfter:$("#s_seed").checked,addTrackers:$("#s_tr").checked,seqDefault:$("#s_sq").checked}});toast("Settings saved");poll()}catch(e){toast(e.message,true)}};
+  $("#s_auto").onchange=async e=>{try{await api("/api/system",{body:{Action:"autostart",Value:e.target.checked}});toast(e.target.checked?"Will start with Windows":"Autostart off")}catch(x){toast(x.message,true)}};
+  $("#s_reg").onclick=async()=>{try{await api("/api/system",{body:{Action:"register"}});toast("Done — magnet links and .torrent files now open in SwiftTorr")}catch(x){toast(x.message,true)}};
+  $("#s_quit").onclick=async()=>{if(confirm("Quit SwiftTorr? Downloads will stop.")){try{await api("/api/system",{body:{Action:"quit"}})}catch(e){}document.body.innerHTML='<div style="padding:40px;text-align:center">SwiftTorr has quit. You can close this window.</div>';setTimeout(()=>window.close(),500)}}}
+
+// ---- keyboard ----
+addEventListener("keydown",e=>{const typing=e.target.matches("input,textarea");
+  if(e.ctrlKey&&e.key==="n"){e.preventDefault();openAdd();return}
+  if(e.ctrlKey&&e.key==="f"){e.preventDefault();showView("list");$("#qbox").focus();return}
+  if(typing||dlg.open)return;
+  if(e.ctrlKey&&e.key==="a"){e.preventDefault();sel=new Set(sorted().map(t=>t.hash));render();return}
+  if(e.key==="Delete"&&sel.size){act(e.shiftKey?"removeFiles":"remove")}
+  else if(e.key===" "&&sel.size){e.preventDefault();const ts=S.torrents.filter(t=>sel.has(t.hash));act(ts.every(t=>t.paused)?"resume":"pause")}
+  else if(e.key==="Enter"&&sel.size===1)act("open");
+  else if(e.key==="ArrowDown"||e.key==="ArrowUp"){const l=sorted().map(t=>t.hash);if(!l.length)return;let i=l.indexOf(lastSel);i=e.key==="ArrowDown"?Math.min(l.length-1,i+1):Math.max(0,i<0?0:i-1);sel=new Set([l[i]]);lastSel=l[i];render();loadDetail();e.preventDefault()}
+  else if(e.key==="Escape"){sel.clear();render();loadDetail()}});
+poll();
+</script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+//go:build !windows
+
+package main
+
+import (
+	"os/exec"
+	"syscall"
+)
+
+func hideCmd(c *exec.Cmd)                  {}
+func keepAwake(on bool)                    {}
+func registerAssoc() error                 { return nil }
+func setAutostart(bool) error              { return nil }
+func autostartEnabled() bool               { return false }
+func toast(title, body string)             {}
+func pickFolder(start string) string       { return "" }
+func openURLApp(url string)                { _ = exec.Command("xdg-open", url).Start() }
+func openPath(p string, reveal bool) error { return exec.Command("xdg-open", p).Start() }
+
+func freeDisk(dir string) int64 {
+	var s syscall.Statfs_t
+	if syscall.Statfs(dir, &s) != nil {
+		return -1
+	}
+	return int64(s.Bavail) * int64(s.Bsize)
+}

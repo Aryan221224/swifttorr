@@ -1,0 +1,4 @@
+*.exe
+/swifttorr
+/torrwin
+*.test

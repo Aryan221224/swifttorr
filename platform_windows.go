@@ -1,0 +1,150 @@
+//go:build windows
+
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"unsafe"
+)
+
+func hideCmd(c *exec.Cmd) {
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+}
+
+var (
+	kernel32         = syscall.NewLazyDLL("kernel32.dll")
+	setExecState     = kernel32.NewProc("SetThreadExecutionState")
+	getDiskFreeSpace = kernel32.NewProc("GetDiskFreeSpaceExW")
+)
+
+const (
+	esContinuous     = 0x80000000
+	esSystemRequired = 0x00000001
+)
+
+// keepAwake stops Windows from sleeping while downloads are active.
+// SetThreadExecutionState is per-thread, so the caller must stay on one OS thread.
+func keepAwake(on bool) {
+	if on {
+		setExecState.Call(uintptr(esContinuous | esSystemRequired))
+	} else {
+		setExecState.Call(uintptr(esContinuous))
+	}
+}
+
+func freeDisk(dir string) int64 {
+	p, err := syscall.UTF16PtrFromString(dir)
+	if err != nil {
+		return -1
+	}
+	var free, total, totalFree uint64
+	r, _, _ := getDiskFreeSpace.Call(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&free)),
+		uintptr(unsafe.Pointer(&total)), uintptr(unsafe.Pointer(&totalFree)))
+	if r == 0 {
+		return -1
+	}
+	return int64(free)
+}
+
+func openPath(p string, reveal bool) error {
+	if reveal {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			c := exec.Command("explorer.exe", "/select,"+filepath.Clean(p))
+			return c.Start()
+		}
+	}
+	c := exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", filepath.Clean(p))
+	hideCmd(c)
+	return c.Start()
+}
+
+func openURLApp(url string) {
+	for _, b := range []string{"msedge", "chrome"} {
+		c := exec.Command("cmd", "/c", "start", "", b, "--app="+url, "--window-size=1100,720")
+		hideCmd(c)
+		if c.Run() == nil {
+			return
+		}
+	}
+	c := exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", url)
+	hideCmd(c)
+	_ = c.Start()
+}
+
+func pickFolder(start string) string {
+	ps := `Add-Type -AssemblyName System.Windows.Forms; $f=New-Object System.Windows.Forms.FolderBrowserDialog; ` +
+		`$f.SelectedPath='` + strings.ReplaceAll(start, "'", "''") + `'; $f.ShowNewFolderButton=$true; ` +
+		`if($f.ShowDialog() -eq 'OK'){[Console]::Out.Write($f.SelectedPath)}`
+	c := exec.Command("powershell", "-NoProfile", "-STA", "-Command", ps)
+	hideCmd(c)
+	out, _ := c.Output()
+	return strings.TrimSpace(string(out))
+}
+
+func regAdd(args ...string) error {
+	c := exec.Command("reg", append([]string{"add"}, args...)...)
+	hideCmd(c)
+	return c.Run()
+}
+
+func regDel(args ...string) {
+	c := exec.Command("reg", append([]string{"delete"}, args...)...)
+	hideCmd(c)
+	_ = c.Run()
+}
+
+// registerAssoc makes SwiftTorr the handler for magnet: links and .torrent files (current user only).
+func registerAssoc() error {
+	exe, _ := os.Executable()
+	cmd := `"` + exe + `" "%1"`
+	base := `HKCU\Software\Classes\`
+	steps := [][]string{
+		{base + `magnet`, "/ve", "/d", "URL:Magnet Link", "/f"},
+		{base + `magnet`, "/v", "URL Protocol", "/d", "", "/f"},
+		{base + `magnet\shell\open\command`, "/ve", "/d", cmd, "/f"},
+		{base + `.torrent`, "/ve", "/d", "SwiftTorr.torrent", "/f"},
+		{base + `SwiftTorr.torrent`, "/ve", "/d", "Torrent file", "/f"},
+		{base + `SwiftTorr.torrent\DefaultIcon`, "/ve", "/d", exe + ",0", "/f"},
+		{base + `SwiftTorr.torrent\shell\open\command`, "/ve", "/d", cmd, "/f"},
+	}
+	for _, s := range steps {
+		if err := regAdd(s...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const runKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+
+func setAutostart(on bool) error {
+	if on {
+		exe, _ := os.Executable()
+		return regAdd(runKey, "/v", "SwiftTorr", "/d", `"`+exe+`" --background`, "/f")
+	}
+	regDel(runKey, "/v", "SwiftTorr", "/f")
+	return nil
+}
+
+func autostartEnabled() bool {
+	c := exec.Command("reg", "query", runKey, "/v", "SwiftTorr")
+	hideCmd(c)
+	return c.Run() == nil
+}
+
+func toast(title, body string) {
+	esc := func(s string) string { return strings.NewReplacer("'", "''", "<", "", ">", "", "&", "and").Replace(s) }
+	ps := `[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null;` +
+		`$x=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent('ToastText02');` +
+		`$n=$x.GetElementsByTagName('text');$n.Item(0).AppendChild($x.CreateTextNode('` + esc(title) + `')) | Out-Null;` +
+		`$n.Item(1).AppendChild($x.CreateTextNode('` + esc(body) + `')) | Out-Null;` +
+		`$t=[Windows.UI.Notifications.ToastNotification]::new($x);` +
+		`[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe').Show($t)`
+	c := exec.Command("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps)
+	hideCmd(c)
+	_ = c.Start()
+}
