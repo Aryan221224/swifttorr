@@ -2,6 +2,10 @@
 
 A tiny, fast torrent client for Windows. One ~18 MB `.exe`, no installer, no Electron, ~23 MB RAM idle.
 
+## Download
+**[Download SwiftTorr.exe (latest)](https://github.com/Aryan221224/swifttorr/releases/latest/download/SwiftTorr.exe)**: a single file, no installer. Double-click to run (Windows 10/11, 64-bit). Needs Microsoft Edge or Chrome, which Windows already has, for the app window.
+The exe is unsigned, so Windows SmartScreen may warn on first run: click *More info*, then *Run anyway*. All releases: https://github.com/Aryan221224/swifttorr/releases
+
 Built in Go on [anacrolix/torrent](https://github.com/anacrolix/torrent) with a macOS-style web UI served from the exe and shown in an Edge/Chrome app window.
 
 ## Features

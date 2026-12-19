@@ -2,15 +2,11 @@ package main
 
 import (
 	"bytes"
-	"encoding/binary"
+	_ "embed"
 	"flag"
 	"fmt"
-	"image"
-	"image/color"
-	"image/png"
 	"io"
 	"log"
-	"math"
 	"net"
 	"net/http"
 	"os"
@@ -222,33 +218,8 @@ func human(b float64) string {
 	return fmt.Sprintf("%.1f %s", b, u[i])
 }
 
-// makeICO draws a small round icon with a down arrow and wraps the PNG in an ICO container.
-func makeICO() []byte {
-	const n = 32
-	img := image.NewNRGBA(image.Rect(0, 0, n, n))
-	c := float64(n-1) / 2
-	for y := 0; y < n; y++ {
-		for x := 0; x < n; x++ {
-			d := math.Hypot(float64(x)-c, float64(y)-c)
-			if d <= 15 {
-				t := float64(y) / n
-				img.Set(x, y, color.NRGBA{uint8(20 + 30*t), uint8(120 + 40*t), uint8(235 - 40*t), 255})
-			}
-			// arrow: shaft + head
-			dx := math.Abs(float64(x) - c)
-			if (dx <= 2.2 && y >= 7 && y <= 17) || (y >= 15 && y <= 24 && dx <= float64(24-y)+0.5) {
-				img.Set(x, y, color.NRGBA{255, 255, 255, 255})
-			}
-		}
-	}
-	var pb bytes.Buffer
-	_ = png.Encode(&pb, img)
-	var out bytes.Buffer
-	_ = binary.Write(&out, binary.LittleEndian, [3]uint16{0, 1, 1})
-	out.Write([]byte{n, n, 0, 0})
-	_ = binary.Write(&out, binary.LittleEndian, [2]uint16{1, 32})
-	_ = binary.Write(&out, binary.LittleEndian, uint32(pb.Len()))
-	_ = binary.Write(&out, binary.LittleEndian, uint32(22))
-	out.Write(pb.Bytes())
-	return out.Bytes()
-}
+//go:embed icon.ico
+var iconICO []byte
+
+// makeICO returns the multi-size app icon (also used for the tray).
+func makeICO() []byte { return iconICO }
