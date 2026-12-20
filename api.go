@@ -223,11 +223,17 @@ func (s *Server) Handler() http.Handler {
 			fail(w, fmt.Errorf("empty query"), 400)
 			return
 		}
-		res, errs := Search(SearchOpts{Query: q, Type: r.URL.Query().Get("type"), More: r.URL.Query().Get("more") == "1"})
+		unsafe := s.m.safeSearchOff()
+		res, errs, hidden := SearchCount(SearchOpts{Query: q, Type: r.URL.Query().Get("type"), More: r.URL.Query().Get("more") == "1", Unsafe: unsafe})
 		if res == nil {
 			res = []Result{}
 		}
-		writeJSON(w, map[string]any{"results": res, "errors": errs})
+		writeJSON(w, map[string]any{"results": res, "errors": errs, "hidden": hidden, "safeSearch": !unsafe})
+	}))
+	mux.HandleFunc("POST /api/safe-search", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		on := r.URL.Query().Get("on") != "0"
+		s.m.SetSafeSearch(on)
+		writeJSON(w, map[string]bool{"safeSearch": on})
 	}))
 	mux.HandleFunc("GET /api/watch", s.guard(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"watches": s.m.Watches()})

@@ -16,7 +16,8 @@
 - Search screen in a macOS-style design: type a name, pick Videos / Everything / Music / Software / Books, and press **Play** on any video result.
 - Each result shows its quality (4K, 1080p, 720p, SD), tags (Dolby Vision, HDR, REMUX, HEVC, Atmos, and a warning on CAM copies), how fast it will download (seed health) and roughly what connection speed it needs.
 - Filter by quality, sort by fastest, smallest, best quality or newest; recent searches are one click away.
-- Sources: The Pirate Bay sorted by seeders (plus a Knaben mirror), with an optional *More sources* switch (1337x, LimeTorrents, YTS, Nyaa, Torrents-CSV, Internet Archive).
+- Sources (all on by default): The Pirate Bay (direct and via the Knaben mirror), 1337x, LimeTorrents, RuTracker (via Knaben), BitSearch, Rutor, YTS, Nyaa, Tokyo Toshokan, Torrents-CSV and Internet Archive. Switch *All sources* off for a faster Pirate-Bay-only search.
+- **Safe search** (on by default, like TorrDroid) hides results the sources file as adult content and says how many were hidden. Turned off — from the search screen or Settings — nothing is filtered: adult categories are searched as well (including Nyaa's adult index), and every result shows with the same quality tags and Play button, marked 18+.
 - *Watch for it*: keeps searching in the background until something turns up, then notifies you or downloads it.
 
 **Play and Download are separate**

@@ -36,6 +36,9 @@ type Settings struct {
 	MaxConns    int    `json:"maxConns"` // per torrent
 	// StreamCacheMB caps the disk used while playing (the rolling cache); 0 = default
 	StreamCacheMB int `json:"streamCacheMB"`
+	// NoSafeSearch turns Safe search off (search shows everything, adult results included).
+	// Safe search is on by default, like TorrDroid.
+	NoSafeSearch bool `json:"noSafeSearch"`
 }
 
 const defaultStreamCacheMB = 2048
@@ -614,6 +617,20 @@ func (m *Manager) SetSkip(hash string, skip []int) error {
 	it.skipDone = false
 	m.saveLocked()
 	return nil
+}
+
+// SetSafeSearch turns Safe search on or off.
+func (m *Manager) SetSafeSearch(on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.set.NoSafeSearch = !on
+	m.saveLocked()
+}
+
+func (m *Manager) safeSearchOff() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.set.NoSafeSearch
 }
 
 func (m *Manager) UpdateSettings(s Settings) error {

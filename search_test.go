@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -122,5 +123,34 @@ func TestIsVideo(t *testing.T) {
 	}
 	if tpbCategory("207") != "Video" || tpbCategory("101") != "Audio" || tpbCategory("601") != "" {
 		t.Error("tpbCategory mapping wrong")
+	}
+}
+
+// Safe search on hides what the indexes file as adult (and counts it); off shows everything.
+func TestSafeSearch(t *testing.T) {
+	saved := coreProviders
+	defer func() { coreProviders = saved }()
+	coreProviders = []provider{{"apibay", func(_ context.Context, o SearchOpts) ([]Result, error) {
+		return []Result{
+			{Title: "Film 2024 1080p", Hash: "A1", Seeds: 9, Source: tpbName, Category: "Video"},
+			{Title: "Film 2024 1080p clip", Hash: "A2", Seeds: 5, Source: tpbName, Category: "Video (adult)", Adult: true},
+			{Title: "Film 2024 pack", Hash: "A3", Seeds: 3, Source: "x", Category: "XXX", Adult: true},
+		}, nil
+	}}}
+	on, _, hidden := SearchCount(SearchOpts{Query: "film 2024"})
+	if len(on) != 1 || hidden != 2 || on[0].Hash != "A1" {
+		t.Fatalf("safe search on: %d results, %d hidden", len(on), hidden)
+	}
+	off, _, hidden := SearchCount(SearchOpts{Query: "film 2024", Unsafe: true})
+	if len(off) != 3 || hidden != 0 {
+		t.Fatalf("safe search off: %d results, %d hidden", len(off), hidden)
+	}
+	for _, x := range off {
+		if x.Hash == "A2" && !x.Video {
+			t.Fatal("adult video result should be playable")
+		}
+	}
+	if !adultCatRe.MatchString("XXX") || adultCatRe.MatchString("Movies") || tpbCategory("505") != "Video (adult)" {
+		t.Fatal("category mapping")
 	}
 }

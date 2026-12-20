@@ -146,7 +146,7 @@ func (m *Manager) runWatch(id string) {
 	if search == nil {
 		search = Search
 	}
-	res, errs := search(SearchOpts{Query: query, Type: typ})
+	res, errs := search(SearchOpts{Query: query, Type: typ, Unsafe: m.safeSearchOff()})
 
 	var notifyT, notifyB string
 	var add *Result

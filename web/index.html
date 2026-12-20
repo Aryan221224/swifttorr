@@ -138,6 +138,9 @@ dialog{background:var(--glass2);backdrop-filter:var(--blur);border:.5px solid va
 .chip:hover{background:color-mix(in srgb,var(--text) 7%,var(--card))}
 .chip.on{background:var(--acc);color:#fff;border-color:transparent}
 .chip.ghost{background:transparent;border-style:dashed;color:var(--mute)}
+.chip#sSafe.off{border-style:solid;color:var(--warn);border-color:color-mix(in srgb,var(--warn) 50%,transparent)}
+.safebar{display:flex;align-items:center;gap:10px;padding:9px 14px;border-radius:12px;background:var(--glass2);border:.5px solid var(--edge);color:var(--mute);font-size:12.5px}
+.safebar b{color:var(--text);font-weight:500}.safebar button{margin-left:auto;padding:3px 12px;font-size:12px}
 .chip .x{margin-left:6px;opacity:.5}.chip .x:hover{opacity:1}
 .chips .lbl{color:var(--mute);font-size:12px;margin-right:2px}
 .chips .sp{flex:1}
@@ -167,6 +170,7 @@ dialog{background:var(--glass2);backdrop-filter:var(--blur);border:.5px solid va
 .ct{font-size:14px;font-weight:500;line-height:1.3;word-break:break-word;user-select:text}
 .tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
 .tag{font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:5px;background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--mute);letter-spacing:.02em}
+.tag.adult{background:#ff375f26;color:#ff375f}
 .tag.hdr{background:#ff9f0a26;color:#c77800}.tag.dv{background:#bf5af226;color:#9b40d0}.tag.warn{background:#ff3b3026;color:var(--bad)}
 @media(prefers-color-scheme:dark){.tag.hdr{color:#ffb340}.tag.dv{color:#da8fff}}
 .meta{margin-top:5px;color:var(--mute);font-size:12px;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;font-variant-numeric:tabular-nums}
@@ -247,11 +251,11 @@ dialog{background:var(--glass2);backdrop-filter:var(--blur);border:.5px solid va
       <div id="shero" class="big">
         <div class="hello"><img id="hlogo" alt="" width="72" height="72" style="display:block;margin:0 auto 14px;filter:drop-shadow(0 10px 24px #3e6df655)"><h1>What do you want to watch?</h1><p><b>Play</b> to watch right away — nothing is saved. <b>↓</b> to download and keep the file.</p></div>
         <div class="sbox"><svg class="i" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input type="text" id="sq" placeholder="Movies, shows, anything…" autocomplete="off" spellcheck="false"><kbd>/</kbd><button class="primary" id="sGo">Search</button></div>
-        <div class="chips" id="sTypes"><span class="chip on" data-t="video">Videos</span><span class="chip" data-t="">Everything</span><span class="chip" data-t="audio">Music</span><span class="chip" data-t="software">Software</span><span class="chip" data-t="ebook">Books</span></div>
+        <div class="chips" id="sTypes"><span class="chip on" data-t="video">Videos</span><span class="chip" data-t="">Everything</span><span class="chip" data-t="audio">Music</span><span class="chip" data-t="software">Software</span><span class="chip" data-t="ebook">Books</span><span class="chip ghost" id="sSafe" title="Safe search hides results filed as adult content">Safe search: On</span></div>
         <div class="chips" id="sRecent"></div>
         <div class="chips" id="sQual" style="display:none"><span class="lbl">Quality</span><span class="chip on" data-q="">All</span><span class="chip" data-q="4k">4K</span><span class="chip" data-q="1080">1080p</span><span class="chip" data-q="720">720p</span><span class="chip" data-q="sd">SD</span><span class="sp"></span><span class="lbl">Sort</span><span class="chip on" data-o="seeds">Fastest</span><span class="chip" data-o="size">Smallest</span><span class="chip" data-o="big">Best quality</span><span class="chip" data-o="new">Newest</span></div>
         <details id="sOpts"><summary>More options</summary><div class="row">
-          <label><input type="checkbox" id="sMore"> More sources <i class="hlp" data-h="Also search 1337x, LimeTorrents, YTS, Nyaa, Torrents-CSV and Internet Archive (slower). Default is The Pirate Bay.">?</i></label>
+          <label><input type="checkbox" id="sMore"> All sources <i class="hlp" data-h="Search every source: The Pirate Bay, 1337x, LimeTorrents, RuTracker, BitSearch, Rutor, YTS, Nyaa, Tokyo Toshokan, Torrents-CSV and Internet Archive (with Safe search off also Nyaa's adult index). Off = The Pirate Bay only, faster.">?</i></label>
           <span style="flex:1"></span>
           <span>Not out yet?</span>
           <label>retry every <select id="sEvery"><option value="5">5 min</option><option value="15">15 min</option><option value="30" selected>30 min</option><option value="60">1 hour</option><option value="180">3 hours</option><option value="360">6 hours</option><option value="720">12 hours</option><option value="1440">24 hours</option></select></label>
@@ -273,6 +277,10 @@ dialog{background:var(--glass2);backdrop-filter:var(--blur);border:.5px solid va
 <div id="menu"></div><div id="toast"></div>
 <div id="psheet"><div class="pcard"><div class="spin"></div><b id="pTitle"></b><div class="stp" id="pStep"></div><div class="steps"><i></i><i></i><i></i></div><button id="pCancel">Cancel</button></div></div>
 <div id="drop">Drop .torrent files or magnet links to add</div>
+<dialog id="safeDlg"><h3>Turn off Safe search?</h3>
+  <div class="mini" style="margin:8px 0 0;font-size:13px;line-height:1.5;color:var(--text)">Safe search is on. Turning it off shows every result from the search sources, including adult content. You can change this any time from the search screen or in Settings.</div>
+  <div class="btns"><button id="safeNo">No</button><button class="primary" id="safeYes">Turn off</button></div>
+</dialog>
 <dialog id="dlg"><h3>Add torrents</h3>
   <div class="mini" style="margin-bottom:6px">Paste magnet links or .torrent URLs, one per line</div>
   <textarea id="dtxt" placeholder="magnet:?xt=urn:btih:…"></textarea>
@@ -341,7 +349,7 @@ function render(){
   renderDetailHeader();
 }
 let busy=false;
-async function poll(){if(busy)return;busy=true;try{S=await api("/api/state");for(const h of [...sel])if(!S.torrents.find(t=>t.hash===h))sel.delete(h);render();$("#conn")&&$("#conn").remove()}
+async function poll(){if(busy)return;busy=true;try{S=await api("/api/state");drawSafe();for(const h of [...sel])if(!S.torrents.find(t=>t.hash===h))sel.delete(h);render();$("#conn")&&$("#conn").remove()}
   catch(e){if(!$("#conn")){const d=document.createElement("div");d.id="conn";d.style.cssText="position:fixed;top:0;left:0;right:0;background:var(--bad);color:#fff;text-align:center;padding:4px;z-index:100";d.textContent="Lost connection to SwiftTorr (is it running in the tray?) — "+e.message;document.body.append(d)}}
   busy=false}
 let timer=setInterval(poll,1000);
@@ -449,13 +457,19 @@ addEventListener("drop",async e=>{e.preventDefault();dragN=0;$("#drop").style.di
 function fmtSz(n){if(!n)return"";const g=n/1073741824;if(g>=1)return(Math.round(g*10)/10).toFixed(1)+" GB";const m=n/1048576;return(m>=1?Math.round(m):Math.max(1,Math.round(n/1024)))+(m>=1?" MB":" KB")}
 const ICO={dl:'<svg viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7.5L8 11l3.5-3.5M3 13.5h10"/></svg>',more:'<svg viewBox="0 0 16 16"><circle cx="3.5" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="12.5" cy="8" r="1.4"/></svg>',play:'<svg viewBox="0 0 12 12"><path d="M3 1.8v8.4L10.2 6z"/></svg>',ok:'<svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></svg>',save:'<svg viewBox="0 0 16 16"><path d="M4 2.5h8v11L8 10.5l-4 3z"/></svg>',saved:'<svg viewBox="0 0 16 16"><path d="M4 2.5h8v11L8 10.5l-4 3z" fill="currentColor"/></svg>'};
 let sType=localStorage.getItem("swType");if(sType===null)sType="video";
-let sQ="",sO="seeds",sLast=[],sView=[],sGen=0;
-$("#sMore").checked=localStorage.getItem("swMore")==="1";$("#sMore").onchange=e=>localStorage.setItem("swMore",e.target.checked?"1":"0");
+let sQ="",sO="seeds",sLast=[],sView=[],sGen=0,sHidden=0;
+$("#sMore").checked=localStorage.getItem("swMore")!=="0"; // all sources by default$("#sMore").onchange=e=>localStorage.setItem("swMore",e.target.checked?"1":"0");
 function setType(t){sType=t;localStorage.setItem("swType",t);$$("#sTypes .chip").forEach(c=>c.classList.toggle("on",c.dataset.t===t))}
 setType(sType);
 $$("#sTypes .chip").forEach(c=>c.onclick=()=>{setType(c.dataset.t);if($("#sq").value.trim())doSearch()});
 $$("#sQual .chip[data-q]").forEach(c=>c.onclick=()=>{sQ=c.dataset.q;$$("#sQual .chip[data-q]").forEach(x=>x.classList.toggle("on",x===c));drawResults()});
 $$("#sQual .chip[data-o]").forEach(c=>c.onclick=()=>{sO=c.dataset.o;$$("#sQual .chip[data-o]").forEach(x=>x.classList.toggle("on",x===c));drawResults()});
+// safe search (on by default, like TorrDroid): off shows everything
+const safeOn=()=>!(S.settings&&S.settings.noSafeSearch);
+function drawSafe(){const c=$("#sSafe");if(!c)return;const on=safeOn();c.textContent="Safe search: "+(on?"On":"Off");c.classList.toggle("off",!on)}
+async function setSafe(on){try{await api("/api/safe-search?on="+(on?1:0),{method:"POST"});S.settings.noSafeSearch=!on;drawSafe();toast(on?"Safe search on":"Safe search off — all results shown");if($("#sq").value.trim())doSearch()}catch(e){toast(e.message,true)}}
+function askSafeOff(){const d=$("#safeDlg");d.showModal();$("#safeNo").onclick=()=>d.close();$("#safeYes").onclick=()=>{d.close();setSafe(false)}}
+$("#sSafe").onclick=()=>safeOn()?askSafeOff():setSafe(true);
 // recent searches
 const recent=()=>{try{return JSON.parse(localStorage.getItem("swRecent")||"[]")}catch(e){return[]}};
 function pushRecent(q){const r=recent().filter(x=>x.toLowerCase()!==q.toLowerCase());r.unshift(q);localStorage.setItem("swRecent",JSON.stringify(r.slice(0,8)));drawRecent()}
@@ -483,7 +497,7 @@ function drawResults(){const box=$("#sres");sView=filtered();
   if(!sView.length){box.innerHTML=`<div class="note">No ${sQ?"results in this quality":"results"}. Try another quality or a shorter search.</div>`;return}
   box.innerHTML=sView.map((x,n)=>{const [qc,ql,qs]=x.q,vid=x.video,h=health(x.seeds),mb=needMbps(x);
     const badge=ql?`<div class="qb q${qc}">${ql}${qs?`<small>${qs}</small>`:""}</div>`:`<div class="qb ${sType==="audio"?"qaudio":"qother"}">${sType==="audio"?"♪":"▤"}</div>`;
-    const tags=tagsOf(x.title).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join("");
+    const tags=(x.adult?'<span class="tag adult">18+</span>':"")+tagsOf(x.title).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join("")+(x.category&&!/^(video|movies?)$/i.test(x.category)?`<span class="tag">${esc(x.category)}</span>`:"");
     const need=vid&&mb?` · <span title="Average bitrate estimated from the size. Your connection needs about this to play without waiting.">needs ~${mb<10?mb.toFixed(1):Math.round(mb)} Mbit/s</span>`:"";
     return `<div class="card" data-n="${n}" style="animation-delay:${Math.min(n,14)*18}ms">${badge}<div class="cb"><div class="ct">${esc(x.title)}</div>${tags?`<div class="tags">${tags}</div>`:""}
       <div class="meta"><span class="hl"><span class="dot ${h[0]}"></span>${h[1]}</span><span>${x.seeds} seeds</span><span>${fmtSz(x.size)}</span><span>${esc(x.source)}${x.date?" · "+new Date(x.date*1000).toLocaleDateString():""}${need}</span></div></div>
@@ -500,12 +514,13 @@ async function doSearch(){const q=$("#sq").value.trim();if(!q)return;const gen=+
   $("#shero").classList.remove("big");$("#sRecent").innerHTML="";$("#sQual").style.display="none";
   box.innerHTML=Array.from({length:6},()=>'<div class="skel"></div>').join("");
   try{const more=$("#sMore").checked?1:0;const r=await api("/api/search?q="+encodeURIComponent(q)+"&type="+sType+"&more="+more);
-    if(gen!==sGen)return;pushRecent(q);sLast=r.results||[];sQ="";$$("#sQual .chip[data-q]").forEach(x=>x.classList.toggle("on",x.dataset.q===""));
+    if(gen!==sGen)return;pushRecent(q);sLast=r.results||[];sHidden=r.safeSearch?r.hidden||0:0;sQ="";$$("#sQual .chip[data-q]").forEach(x=>x.classList.toggle("on",x.dataset.q===""));
     const errs=Object.entries(r.errors||{}).map(([k,v])=>`${k}: ${v}`).join(" · ");
+    if(!sLast.length&&sHidden){box.innerHTML=`<div class="note"><b style="color:var(--text);font-size:15px">${sHidden} result${sHidden>1?"s":""} hidden by Safe search</b><br>Safe search hides results filed as adult content.<br><button class="primary" id="nSafe" style="margin-top:10px">Turn off Safe search…</button></div>`;$("#nSafe").onclick=askSafeOff;return}
     if(!sLast.length){box.innerHTML=`<div class="note"><b style="color:var(--text);font-size:15px">Nothing found for “${esc(q)}”</b><br>Check the spelling, try fewer words, switch to <a class="lnk" id="nEvery">Everything</a>, or turn on <a class="lnk" id="nMore">more sources</a>.<br>Not released yet? Open <b>More options → Watch for it</b> and SwiftTorr keeps looking.${errs?`<br><br><span class="mini">Unavailable: ${esc(errs)}</span>`:""}</div>`;
       $("#nEvery").onclick=()=>{setType("");doSearch()};$("#nMore").onclick=()=>{$("#sMore").checked=true;localStorage.setItem("swMore","1");doSearch()};return}
     $("#sQual").style.display=sLast.some(x=>quality(x.title)[1])?"flex":"none";
-    drawResults();if(errs)box.insertAdjacentHTML("beforeend",`<div class="mini" style="text-align:center;padding:6px">Unavailable: ${esc(errs)}</div>`);box.scrollTop=0}
+    drawResults();if(sHidden){box.insertAdjacentHTML("afterbegin",`<div class="safebar"><span><b>${sHidden} result${sHidden>1?"s":""}</b> hidden by Safe search</span><button id="bSafe">Show all</button></div>`);$("#bSafe").onclick=askSafeOff}if(errs)box.insertAdjacentHTML("beforeend",`<div class="mini" style="text-align:center;padding:6px">Unavailable: ${esc(errs)}</div>`);box.scrollTop=0}
   catch(e){if(gen===sGen)box.innerHTML=`<div class="note" style="color:var(--bad)">${esc(e.message)}</div>`}}
 // play: a small sheet shows each step until the player window opens
 let playGen=0,playHash=null;
@@ -582,6 +597,7 @@ async function buildSettings(){
   <div>Connections per torrent</div><div><input type="number" id="s_mc" min="10" max="500" value="${s.maxConns}" style="width:80px"> <span class="mini">100 balanced · 150–200 for fast links · too many can choke weak routers</span></div>
   <div>Streaming cache (MB)</div><div><input type="number" id="s_sc" min="512" max="65536" step="512" value="${s.streamCacheMB||2048}" style="width:110px"> <span class="mini">most disk Play may use, whatever the file size · bigger = fewer pauses on slow internet</span></div>
   <div>Listening port</div><div><input type="number" id="s_pt" min="1024" max="65535" value="${s.listenPort}" style="width:100px"> <span class="mini">restart to apply · open it in your router/firewall for best speed</span></div></div>
+  <label class="c"><input type="checkbox" id="s_safe" ${s.noSafeSearch?"":"checked"}> Safe search — hide search results filed as adult content (off shows everything)</label>
   <label class="c"><input type="checkbox" id="s_seed" ${s.seedAfter?"checked":""}> Keep seeding after a download finishes</label>
   <label class="c"><input type="checkbox" id="s_tr" ${s.addTrackers?"checked":""}> Add public trackers to magnet links (finds peers faster)</label>
   <label class="c"><input type="checkbox" id="s_sq" ${s.seqDefault?"checked":""}> Download new torrents sequentially (for watching while downloading)</label>
@@ -593,7 +609,7 @@ async function buildSettings(){
   <div class="note">Shortcuts: / search · Ctrl+V add magnet · Ctrl+N add dialog · Ctrl+F search · Space pause/resume · Delete remove · Enter open · Ctrl+A select all</div>`;
   $("#s_br").onclick=async()=>{try{const r=await api("/api/pick-folder",{body:{}});if(r.path)$("#s_dir").value=r.path}catch(e){toast(e.message,true)}};
   $("#s_save").onclick=async()=>{const n=id=>+$(id).value||0;
-    try{await api("/api/settings",{body:{downloadDir:$("#s_dir").value,downKBps:n("#s_dn"),upKBps:n("#s_up"),maxActive:n("#s_ma"),maxConns:n("#s_mc"),listenPort:n("#s_pt"),streamCacheMB:n("#s_sc"),seedAfter:$("#s_seed").checked,addTrackers:$("#s_tr").checked,seqDefault:$("#s_sq").checked}});toast("Settings saved");poll()}catch(e){toast(e.message,true)}};
+    try{await api("/api/settings",{body:{downloadDir:$("#s_dir").value,downKBps:n("#s_dn"),upKBps:n("#s_up"),maxActive:n("#s_ma"),maxConns:n("#s_mc"),listenPort:n("#s_pt"),streamCacheMB:n("#s_sc"),noSafeSearch:!$("#s_safe").checked,seedAfter:$("#s_seed").checked,addTrackers:$("#s_tr").checked,seqDefault:$("#s_sq").checked}});toast("Settings saved");poll()}catch(e){toast(e.message,true)}};
   $("#s_auto").onchange=async e=>{try{await api("/api/system",{body:{Action:"autostart",Value:e.target.checked}});toast(e.target.checked?"Will start with Windows":"Autostart off")}catch(x){toast(x.message,true)}};
   $("#s_reg").onclick=async()=>{try{await api("/api/system",{body:{Action:"register"}});toast("Done — magnet links and .torrent files now open in SwiftTorr")}catch(x){toast(x.message,true)}};
   $("#s_quit").onclick=async()=>{if(confirm("Quit SwiftTorr? Downloads will stop.")){try{await api("/api/system",{body:{Action:"quit"}})}catch(e){}document.body.innerHTML='<div style="padding:40px;text-align:center">SwiftTorr has quit. You can close this window.</div>';setTimeout(()=>window.close(),500)}}}

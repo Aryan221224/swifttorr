@@ -32,6 +32,7 @@ type Result struct {
 	Source     string `json:"source"`
 	Category   string `json:"category,omitempty"`
 	Video      bool   `json:"video,omitempty"` // playable video: the UI offers Stream / VLC for these
+	Adult      bool   `json:"adult,omitempty"` // filed under an adult category by its index
 }
 
 // SearchOpts: Type is "" (any) or one of audio, video, ebook, software.
@@ -40,6 +41,9 @@ type SearchOpts struct {
 	Query string
 	Type  string
 	More  bool
+	// Unsafe turns Safe search off: nothing is filtered, adult results included. With Safe
+	// search on (the default), results the indexes file under adult categories are hidden.
+	Unsafe bool
 }
 
 const tpbName = "The Pirate Bay"
@@ -73,7 +77,11 @@ var extraProviders = []provider{
 	{"torrents-csv", searchTorrentsCSV},
 	{"yts", searchYTS},
 	{"nyaa", searchNyaa},
+	{"sukebei", searchSukebei}, // only with Safe search off
 	{"archive.org", searchArchive},
+	{"bitsearch", searchBitSearch},
+	{"rutor", searchRutor},
+	{"tokyotosho", searchTokyoTosho},
 }
 
 var searchClient = &http.Client{Timeout: 10 * time.Second}
@@ -150,6 +158,12 @@ func cleanTitle(t string) string {
 
 // Search runs the providers concurrently; failing providers are reported, not fatal.
 func Search(o SearchOpts) ([]Result, map[string]string) {
+	out, errs, _ := SearchCount(o)
+	return out, errs
+}
+
+// SearchCount is Search that also says how many results Safe search hid.
+func SearchCount(o SearchOpts) ([]Result, map[string]string, int) {
 	o.Query = strings.TrimSpace(o.Query)
 	o.Type = normType(o.Type)
 	ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
@@ -203,6 +217,18 @@ func Search(o SearchOpts) ([]Result, map[string]string) {
 		}
 		out = append(out, x)
 	}
+	hidden := 0
+	if !o.Unsafe { // Safe search: drop what the indexes file as adult
+		kept := out[:0]
+		for _, x := range out {
+			if x.Adult {
+				hidden++
+				continue
+			}
+			kept = append(kept, x)
+		}
+		out = kept
+	}
 	for i := range out {
 		out[i].Video = isVideo(out[i], o.Type)
 	}
@@ -213,7 +239,7 @@ func Search(o SearchOpts) ([]Result, map[string]string) {
 		delete(errs, "apibay")
 		delete(errs, "knaben")
 	}
-	return out, errs
+	return out, errs, hidden
 }
 
 func magnetFor(hash, name string) string {
@@ -299,20 +325,38 @@ func searchApibay(ctx context.Context, o SearchOpts) ([]Result, error) {
 		Added    string `json:"added"`
 		Category string `json:"category"`
 	}
-	if err := getJSON(ctx, "https://apibay.org/q.php?cat="+apibayCat[o.Type]+"&q="+url.QueryEscape(o.Query), &rows); err != nil {
-		return nil, err
+	// TPB files adult content under 5xx and leaves it out of other searches (even "all"), so it
+	// is asked for separately: shown with Safe search off, counted as hidden with it on.
+	cats := []string{apibayCat[o.Type]}
+	if o.Type == "video" || o.Type == "" {
+		cats = append(cats, "500")
 	}
 	var out []Result
-	for _, r := range rows {
-		if r.InfoHash == "" || strings.Trim(r.InfoHash, "0") == "" {
-			continue // "No results returned" placeholder
+	for _, cat := range cats {
+		rows = rows[:0]
+		if err := getJSON(ctx, "https://apibay.org/q.php?cat="+cat+"&q="+url.QueryEscape(o.Query), &rows); err != nil {
+			if len(out) > 0 {
+				break
+			}
+			return nil, err
 		}
-		out = append(out, Result{Title: r.Name, Hash: r.InfoHash, Magnet: magnetFor(r.InfoHash, r.Name), Size: atoi64(r.Size),
-			Seeds: atoi(r.Seeders), Leech: atoi(r.Leechers), Files: atoi(r.NumFiles),
-			Date: atoi64(r.Added), Source: tpbName, Category: tpbCategory(r.Category)})
+		for _, r := range rows {
+			if r.InfoHash == "" || strings.Trim(r.InfoHash, "0") == "" {
+				continue // "No results returned" placeholder
+			}
+			if cat == "500" && o.Type == "video" && !tpbAdultVideo(r.Category) {
+				continue // adult pictures / games aren't videos
+			}
+			out = append(out, Result{Title: r.Name, Hash: r.InfoHash, Magnet: magnetFor(r.InfoHash, r.Name), Size: atoi64(r.Size),
+				Seeds: atoi(r.Seeders), Leech: atoi(r.Leechers), Files: atoi(r.NumFiles),
+				Date: atoi64(r.Added), Source: tpbName, Category: tpbCategory(r.Category), Adult: strings.HasPrefix(r.Category, "5")})
+		}
 	}
 	return out, nil
 }
+
+// tpbAdultVideo: TPB 501 movies, 505 HD movies, 506 clips, 507 UHD movies.
+func tpbAdultVideo(c string) bool { return c == "501" || c == "505" || c == "506" || c == "507" }
 
 // tpbCategory turns The Pirate Bay's numeric category (2xx = video) into a label.
 func tpbCategory(c string) string {
@@ -328,6 +372,11 @@ func tpbCategory(c string) string {
 		return "Applications"
 	case '4':
 		return "Games"
+	case '5':
+		if tpbAdultVideo(c) {
+			return "Video (adult)"
+		}
+		return "Adult"
 	}
 	return ""
 }
@@ -344,6 +393,9 @@ func isVideo(r Result, typ string) bool {
 		return true
 	}
 	c := strings.ToLower(r.Category)
+	if r.Adult { // adult indexes file video under their own categories
+		return strings.Contains(c, "video") || strings.Contains(c, "movie") || strings.Contains(c, "clip") || videoTitleRe.MatchString(r.Title)
+	}
 	switch {
 	case strings.HasPrefix(c, "movies"), strings.HasPrefix(c, "tv"), strings.HasPrefix(c, "anime"), strings.HasPrefix(c, "video"):
 		return true
@@ -368,10 +420,12 @@ type knabenHit struct {
 func knabenQuery(ctx context.Context, o SearchOpts) ([]knabenHit, error) {
 	req := map[string]any{
 		"search_type": "100%", "search_field": "title", "query": o.Query,
-		"order_by": "seeders", "order_direction": "desc", "from": 0, "size": 150,
-		"hide_unsafe": false, "hide_xxx": true,
+		"order_by": "seeders", "order_direction": "desc", "from": 0, "size": 300,
+		"hide_unsafe": false, "hide_xxx": false, // Safe search is applied by SwiftTorr, see Search
 	}
-	if c := knabenCat[o.Type]; c != nil {
+	// With Safe search off, Videos asks for every category: adult video is filed under its own
+	// category, not under Video. catDenied still drops what clearly isn't video.
+	if c := knabenCat[o.Type]; c != nil && !(o.Unsafe && o.Type == "video") {
 		req["categories"] = c
 	}
 	b, _ := json.Marshal(req)
@@ -407,8 +461,10 @@ func knabenResult(h knabenHit, src string) (Result, bool) {
 		ts = t.Unix()
 	}
 	return Result{Title: h.Title, Hash: hash, Magnet: mag, Size: h.Bytes, Seeds: h.Seeders, Leech: h.Peers,
-		Date: ts, Source: src, Category: h.Category}, true
+		Date: ts, Source: src, Category: h.Category, Adult: adultCatRe.MatchString(h.Category)}, true
 }
+
+var adultCatRe = regexp.MustCompile(`(?i)xxx|porn|adult|erotic|hentai|\bjav\b`)
 
 // catDenied drops hits whose category clearly belongs to another type (Knaben files some
 // items under several parents, so the server-side filter alone can let strays through).
@@ -461,7 +517,7 @@ func searchKnabenOthers(ctx context.Context, o SearchOpts) ([]Result, error) {
 	}
 	var out []Result
 	for _, h := range hits {
-		if h.Tracker == tpbName || h.Tracker == "RuTracker.org" || catDenied(o.Type, h.Category) {
+		if h.Tracker == tpbName || catDenied(o.Type, h.Category) {
 			continue
 		}
 		if r, ok := knabenResult(h, h.Tracker); ok {
@@ -544,7 +600,22 @@ func searchYTS(ctx context.Context, o SearchOpts) ([]Result, error) {
 }
 
 func searchNyaa(ctx context.Context, o SearchOpts) ([]Result, error) {
-	req, _ := http.NewRequestWithContext(ctx, "GET", "https://nyaa.si/?page=rss&s=seeders&o=desc&q="+url.QueryEscape(o.Query), nil)
+	return searchNyaaAt(ctx, o, "https://nyaa.si", "nyaa")
+}
+
+// searchSukebei is Nyaa's adult index; it is only searched with Safe search off.
+func searchSukebei(ctx context.Context, o SearchOpts) ([]Result, error) {
+	if !o.Unsafe {
+		return nil, nil
+	}
+	if o.Type != "" && o.Type != "video" {
+		return nil, nil
+	}
+	return searchNyaaAt(ctx, o, "https://sukebei.nyaa.si", "sukebei")
+}
+
+func searchNyaaAt(ctx context.Context, o SearchOpts, base, src string) ([]Result, error) {
+	req, _ := http.NewRequestWithContext(ctx, "GET", base+"/?page=rss&s=seeders&o=desc&q="+url.QueryEscape(o.Query), nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0 SwiftTorr/1.0")
 	resp, err := searchClient.Do(req)
 	if err != nil {
@@ -575,7 +646,7 @@ func searchNyaa(ctx context.Context, o SearchOpts) ([]Result, error) {
 			ts = t.Unix()
 		}
 		out = append(out, Result{Title: it.Title, Hash: strings.ToUpper(it.Hash), Magnet: magnetFor(it.Hash, it.Title), Size: parseSize(it.SizeStr),
-			Seeds: atoi(it.Seeders), Leech: atoi(it.Leechers), Date: ts, Source: "nyaa"})
+			Seeds: atoi(it.Seeders), Leech: atoi(it.Leechers), Date: ts, Source: src, Adult: src == "sukebei"})
 	}
 	return out, nil
 }
