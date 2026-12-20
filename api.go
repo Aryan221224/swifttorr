@@ -7,13 +7,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/anacrolix/torrent"
 	"io"
+	"log"
+	"mime"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -125,6 +129,18 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, map[string]any{"added": added, "duplicates": dup, "hash": last})
+	}))
+	// add a torrent for streaming only (search results: Stream / Play in VLC / Copy stream URL)
+	mux.HandleFunc("POST /api/stream-add", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ URI string }
+		b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		_ = json.Unmarshal(b, &req)
+		h, err := s.m.AddStream(req.URI)
+		if err != nil {
+			fail(w, err, 400)
+			return
+		}
+		writeJSON(w, map[string]any{"hash": h})
 	}))
 	mux.HandleFunc("POST /api/add-file", s.guard(func(w http.ResponseWriter, r *http.Request) {
 		b, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
@@ -304,9 +320,82 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/system", s.guard(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"autostart": autostartEnabled()})
 	}))
+	// play a torrent's video in VLC (waits for the file list, then starts VLC on the stream URL)
+	mux.HandleFunc("POST /api/vlc", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		vlc := findVLC()
+		if vlc == "" {
+			fail(w, fmt.Errorf("VLC isn't installed — use Copy stream URL, or install VLC from videolan.org"), 404)
+			return
+		}
+		idx := -1
+		if v := q.Get("idx"); v != "" {
+			idx, _ = strconv.Atoi(v)
+		} else {
+			var err error
+			if idx, err = s.m.PickMedia(q.Get("hash"), 90*time.Second); err != nil {
+				fail(w, err, 404)
+				return
+			}
+		}
+		rd, _, err := s.m.StreamFile(q.Get("hash"), idx) // validates the file and prioritises its start
+		if err != nil {
+			fail(w, err, 400)
+			return
+		}
+		_ = rd.Close()
+		u := fmt.Sprintf("http://127.0.0.1:%d/stream/%s/%d?t=%s", s.port, q.Get("hash"), idx, s.token)
+		if err := launchVLC(vlc, u); err != nil {
+			fail(w, err, 500)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	}))
+	// play in SwiftTorr's own player window (libvlc); falls back to an installed VLC if the
+	// bundled player files are missing.
+	mux.HandleFunc("POST /api/player", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		hash := q.Get("hash")
+		idx := -1
+		if v := q.Get("idx"); v != "" {
+			idx, _ = strconv.Atoi(v)
+		} else {
+			var err error
+			if idx, err = s.m.PickMedia(hash, 90*time.Second); err != nil {
+				fail(w, err, 404)
+				return
+			}
+		}
+		rd, f, err := s.m.StreamFile(hash, idx) // validates the file and prioritises its start
+		if err != nil {
+			fail(w, err, 400)
+			return
+		}
+		_ = rd.Close()
+		u := fmt.Sprintf("http://127.0.0.1:%d/stream/%s/%d?t=%s", s.port, hash, idx, s.token)
+		title := strings.TrimSuffix(filepath.Base(f.DisplayPath()), filepath.Ext(f.DisplayPath()))
+		health := func(frac float64) (float64, int64, int64, bool) { return s.m.StreamHealth(hash, idx, frac) }
+		if err := playEmbedded(u, title, health); err != nil {
+			log.Printf("player: %v", err)
+			if vlc := findVLC(); vlc != "" && launchVLC(vlc, u) == nil {
+				writeJSON(w, map[string]any{"ok": true, "embedded": false})
+				return
+			}
+			fail(w, err, 500)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "embedded": true})
+	}))
 	// stream a file while it is downloading (browser <video>, VLC, mpv, Kodi...)
 	mux.HandleFunc("GET /stream/{hash}/{idx}", s.guard(func(w http.ResponseWriter, r *http.Request) {
 		idx, _ := strconv.Atoi(r.PathValue("idx"))
+		if r.PathValue("idx") == "best" { // the main video of the torrent; waits for metadata
+			var err error
+			if idx, err = s.m.PickMedia(r.PathValue("hash"), 120*time.Second); err != nil {
+				fail(w, err, 404)
+				return
+			}
+		}
 		rd, f, err := s.m.StreamFile(r.PathValue("hash"), idx)
 		if err != nil {
 			fail(w, err, 404)
@@ -328,10 +417,94 @@ func (s *Server) Handler() http.Handler {
 			}
 		}(r.PathValue("hash"))
 		w.Header().Set("Content-Disposition", "inline; filename=\""+filepath.Base(f.DisplayPath())+"\"")
-		http.ServeContent(w, r, filepath.Base(f.DisplayPath()), time.Time{}, rd)
+		// Set the type ourselves (no sniffing = no wait for data) and send the response headers
+		// right away, so a player doesn't time out while the first pieces are still arriving.
+		if ct := mime.TypeByExtension(strings.ToLower(filepath.Ext(f.DisplayPath()))); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		} else if ct := videoTypes[strings.ToLower(filepath.Ext(f.DisplayPath()))]; ct != "" {
+			w.Header().Set("Content-Type", ct)
+		} else {
+			w.Header().Set("Content-Type", "application/octet-stream")
+		}
+		// keep the next ~12 s of video at top priority, following the player's position
+		var sent atomic.Int64
+		start := rangeStart(r.Header.Get("Range"))
+		hash, fidx := r.PathValue("hash"), idx
+		var win hotWindow
+		hotStop := make(chan struct{})
+		defer func() { close(hotStop); s.m.StreamHotRelease(hash, &win) }()
+		go func() {
+			tk := time.NewTicker(700 * time.Millisecond)
+			defer tk.Stop()
+			for {
+				s.m.StreamHot(hash, fidx, start+sent.Load(), &win)
+				select {
+				case <-hotStop:
+					return
+				case <-tk.C:
+				}
+			}
+		}()
+		http.ServeContent(earlyFlush{countingResponse{w, &sent}}, r, filepath.Base(f.DisplayPath()), time.Time{}, &logReader{Reader: rd, hash: hash})
 	}))
 	return mux
 }
+
+var videoTypes = map[string]string{".mkv": "video/x-matroska", ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm",
+	".avi": "video/x-msvideo", ".mov": "video/quicktime", ".ts": "video/mp2t", ".wmv": "video/x-ms-wmv",
+	".mp3": "audio/mpeg", ".flac": "audio/flac", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".wav": "audio/wav", ".opus": "audio/ogg"}
+
+// logReader reports why a stream stopped, if the torrent reader failed (anything but a normal end).
+type logReader struct {
+	torrent.Reader
+	hash  string
+	reads int
+}
+
+func (l *logReader) Read(p []byte) (int, error) {
+	t0 := time.Now()
+	n, err := l.Reader.Read(p)
+	l.reads++
+	if err != nil || (l.reads <= 3 && n == 0) {
+		log.Printf("stream %s: read #%d returned n=%d err=%v after %s (want %d)", l.hash[:8], l.reads, n, err, time.Since(t0).Round(time.Millisecond), len(p))
+	}
+	return n, err
+}
+
+// rangeStart returns the first byte of a simple "bytes=N-M" Range header (0 if absent or odd).
+func rangeStart(h string) int64 {
+	h = strings.TrimPrefix(strings.TrimSpace(h), "bytes=")
+	if i := strings.IndexAny(h, "-,"); i > 0 {
+		if n, err := strconv.ParseInt(h[:i], 10, 64); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+// countingResponse counts body bytes written to the player.
+type countingResponse struct {
+	http.ResponseWriter
+	n *atomic.Int64
+}
+
+func (c countingResponse) Write(b []byte) (int, error) {
+	n, err := c.ResponseWriter.Write(b)
+	c.n.Add(int64(n))
+	return n, err
+}
+func (c countingResponse) Unwrap() http.ResponseWriter { return c.ResponseWriter }
+
+// earlyFlush sends the response headers as soon as they are written (before any body data).
+type earlyFlush struct{ http.ResponseWriter }
+
+func (e earlyFlush) WriteHeader(code int) {
+	e.ResponseWriter.WriteHeader(code)
+	if f, ok := e.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+func (e earlyFlush) Unwrap() http.ResponseWriter { return e.ResponseWriter }
 
 func (s *Server) Serve(ln net.Listener) error {
 	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}

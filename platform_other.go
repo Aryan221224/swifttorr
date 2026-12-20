@@ -24,3 +24,15 @@ func freeDisk(dir string) int64 {
 	}
 	return int64(s.Bavail) * int64(s.Bsize)
 }
+
+func findVLC() string {
+	if p, err := exec.LookPath("vlc"); err == nil {
+		return p
+	}
+	return ""
+}
+
+func launchVLC(vlc, url string) error {
+	// patient with slow starts: buffer a few seconds and reconnect if the link drops
+	return exec.Command(vlc, "--http-reconnect", "--network-caching=5000", url).Start()
+}

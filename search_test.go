@@ -98,3 +98,29 @@ func TestCatDenied(t *testing.T) {
 		}
 	}
 }
+
+func TestIsVideo(t *testing.T) {
+	cases := []struct {
+		r    Result
+		typ  string
+		want bool
+	}{
+		{Result{Title: "anything", Source: tpbName}, "video", true},
+		{Result{Title: "Interstellar 2014 1080p BluRay x265", Source: tpbName}, "", true},
+		{Result{Title: "Show S02E05 HDTV"}, "", true},
+		{Result{Title: "Interstellar OST", Source: tpbName, Category: "Audio"}, "", false},
+		{Result{Title: "Interstellar 1080p", Category: "Books/EBooks"}, "", false},
+		{Result{Title: "Some film", Category: "Movies/HD"}, "", true},
+		{Result{Title: "Some film", Source: "yts"}, "", true},
+		{Result{Title: "Photoshop 2024", Source: tpbName, Category: "Applications"}, "", false},
+		{Result{Title: "The Odyssey (Fagles) epub"}, "", false},
+	}
+	for _, c := range cases {
+		if got := isVideo(c.r, c.typ); got != c.want {
+			t.Errorf("isVideo(%q cat=%q typ=%q) = %v, want %v", c.r.Title, c.r.Category, c.typ, got, c.want)
+		}
+	}
+	if tpbCategory("207") != "Video" || tpbCategory("101") != "Audio" || tpbCategory("601") != "" {
+		t.Error("tpbCategory mapping wrong")
+	}
+}

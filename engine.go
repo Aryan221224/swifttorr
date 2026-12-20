@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/anacrolix/missinggo/v2/resource"
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
@@ -56,6 +58,9 @@ type saved struct {
 	Dir        string `json:"dir"`
 	Added      int64  `json:"added"`
 	Skip       []int  `json:"skip"` // unselected file indexes
+	// StreamOnly torrents (started with Stream / Play in VLC from search) fetch only what the
+	// player reads, and are deleted together with their data once playback has stopped.
+	StreamOnly bool `json:"streamOnly,omitempty"`
 }
 
 type persisted struct {
@@ -80,6 +85,7 @@ type item struct {
 	err       string
 	complete  bool
 	streamTil time.Time
+	tailDone  map[int]bool // files whose end has already been prefetched for streaming
 }
 
 // Manager owns the torrent client and all torrents.
@@ -233,6 +239,49 @@ func (m *Manager) storeFor(dir string) storage.ClientImpl {
 	return st
 }
 
+// streamCacheDir is where a stream-only torrent keeps what it has fetched.
+func streamCacheDir(dir, hash string) string { return filepath.Join(dir, ".swifttorr-stream", hash) }
+
+// mkdirProvider creates parent directories before handing out instances, and gives each instance
+// the Readdirnames the piece storage needs for listing a piece's blocks.
+type mkdirProvider struct{ resource.Provider }
+
+type dirInstance struct {
+	resource.Instance
+	path string
+}
+
+func (d dirInstance) Readdirnames() ([]string, error) {
+	f, err := os.Open(d.path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.Readdirnames(-1)
+}
+
+func (p mkdirProvider) NewInstance(path string) (resource.Instance, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	i, err := p.Provider.NewInstance(path)
+	if err != nil {
+		return nil, err
+	}
+	return dirInstance{i, path}, nil
+}
+
+// streamStoreFor is the storage for stream-only torrents: one small file per fetched block under
+// .swifttorr-stream/<hash>, so disk use equals exactly what was fetched (no pre-allocated or
+// sparse multi-GB file, whatever the file system) and removing it is deleting one folder.
+func (m *Manager) streamStoreFor(dir, hash string) storage.ClientImpl {
+	return storage.NewResourcePieces(resource.TranslatedProvider{
+		BaseProvider:  mkdirProvider{resource.OSFileProvider{}},
+		BaseLocation:  streamCacheDir(dir, hash),
+		JoinLocations: func(base, rel string) string { return filepath.Join(base, filepath.FromSlash(rel)) },
+	})
+}
+
 func (m *Manager) torrentFile(hash string) string {
 	return filepath.Join(m.cfgDir, "torrents", hash+".torrent")
 }
@@ -251,12 +300,17 @@ func (m *Manager) restore(s saved) {
 	if s.Dir == "" {
 		s.Dir = m.set.DownloadDir
 	}
-	spec.Storage = m.storeFor(s.Dir)
+	if s.StreamOnly {
+		spec.Storage = m.streamStoreFor(s.Dir, s.Hash)
+	} else {
+		spec.Storage = m.storeFor(s.Dir)
+	}
 	t, _, err := m.cl.AddTorrentSpec(spec)
 	if err != nil {
 		return
 	}
 	it := &item{saved: s, t: t}
+	m.watchWriteErrors(it)
 	m.items[s.Hash] = it
 }
 
@@ -296,18 +350,44 @@ func (m *Manager) withTrackers(spec *torrent.TorrentSpec) {
 	}
 }
 
-func (m *Manager) addSpec(spec *torrent.TorrentSpec, magnet string) (string, error) {
+// addSpec adds a torrent; stream=true selects the sparse, temporary storage used for streaming.
+func (m *Manager) addSpec(spec *torrent.TorrentSpec, magnet string, stream ...bool) (string, error) {
+	streaming := len(stream) > 0 && stream[0]
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	hash := spec.InfoHash.HexString()
-	if _, ok := m.items[hash]; ok {
-		it := m.items[hash]
-		// merge trackers like other clients do for duplicates
-		it.t.AddTrackers(spec.Trackers)
-		return hash, errors.New("already added")
+	if it, ok := m.items[hash]; ok {
+		if !streaming && it.StreamOnly {
+			// Download pressed on something that is only being streamed: playing and
+			// downloading are separate, so turn it into a real download (full file, normal
+			// storage, kept after playback). The temporary stream cache is dropped; a player
+			// that is watching reconnects to the same URL and carries on from the download.
+			if it.t.Info() != nil { // keep the metadata so nothing has to be fetched again
+				mi := it.t.Metainfo()
+				spec.InfoBytes = mi.InfoBytes
+				var buf bytes.Buffer
+				if mi.Write(&buf) == nil {
+					_ = os.WriteFile(m.torrentFile(hash), buf.Bytes(), 0o644)
+				}
+			}
+			if magnet == "" {
+				magnet = it.Magnet
+			}
+			it.t.Drop()
+			delete(m.items, hash)
+			_ = os.RemoveAll(streamCacheDir(it.Dir, hash))
+		} else {
+			// merge trackers like other clients do for duplicates
+			it.t.AddTrackers(spec.Trackers)
+			return hash, errors.New("already added")
+		}
 	}
 	dir := m.set.DownloadDir
-	spec.Storage = m.storeFor(dir)
+	if streaming {
+		spec.Storage = m.streamStoreFor(dir, hash)
+	} else {
+		spec.Storage = m.storeFor(dir)
+	}
 	m.withTrackers(spec)
 	t, _, err := m.cl.AddTorrentSpec(spec)
 	if err != nil {
@@ -319,22 +399,23 @@ func (m *Manager) addSpec(spec *torrent.TorrentSpec, magnet string) (string, err
 	}
 	it := &item{saved: saved{
 		Hash: hash, Name: name, Magnet: magnet, Dir: dir,
-		Sequential: m.set.SeqDefault, Added: time.Now().UnixNano(),
+		Sequential: m.set.SeqDefault, Added: time.Now().UnixNano(), StreamOnly: streaming,
 	}, t: t}
+	m.watchWriteErrors(it)
 	m.items[hash] = it
 	m.saveLocked()
 	return hash, nil
 }
 
-func (m *Manager) AddMagnet(uri string) (string, error) {
+func (m *Manager) AddMagnet(uri string, stream ...bool) (string, error) {
 	spec, err := torrent.TorrentSpecFromMagnetUri(strings.TrimSpace(uri))
 	if err != nil {
 		return "", fmt.Errorf("bad magnet link: %w", err)
 	}
-	return m.addSpec(spec, strings.TrimSpace(uri))
+	return m.addSpec(spec, strings.TrimSpace(uri), stream...)
 }
 
-func (m *Manager) AddTorrentBytes(b []byte) (string, error) {
+func (m *Manager) AddTorrentBytes(b []byte, stream ...bool) (string, error) {
 	mi, err := metainfo.Load(bytes.NewReader(b))
 	if err != nil {
 		return "", fmt.Errorf("not a valid .torrent file: %w", err)
@@ -345,14 +426,14 @@ func (m *Manager) AddTorrentBytes(b []byte) (string, error) {
 	}
 	hash := spec.InfoHash.HexString()
 	_ = os.WriteFile(m.torrentFile(hash), b, 0o644)
-	return m.addSpec(spec, "")
+	return m.addSpec(spec, "", stream...)
 }
 
-func (m *Manager) AddURL(u string) (string, error) {
+func (m *Manager) AddURL(u string, stream ...bool) (string, error) {
 	u = strings.TrimSpace(u)
 	switch {
 	case strings.HasPrefix(strings.ToLower(u), "magnet:"):
-		return m.AddMagnet(u)
+		return m.AddMagnet(u, stream...)
 	case strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://"):
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -370,16 +451,51 @@ func (m *Manager) AddURL(u string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return m.AddTorrentBytes(b)
+		return m.AddTorrentBytes(b, stream...)
 	case strings.HasSuffix(strings.ToLower(u), ".torrent"):
 		b, err := os.ReadFile(u)
 		if err != nil {
 			return "", err
 		}
-		return m.AddTorrentBytes(b)
+		return m.AddTorrentBytes(b, stream...)
 	}
 	return "", errors.New("expected a magnet link, .torrent URL or .torrent file path")
 }
+
+// watchWriteErrors surfaces disk write failures (disk full, path too long, no permission...). The
+// library reacts by silently switching downloads off, which would otherwise look like a stuck
+// torrent / a stream that ends immediately.
+func (m *Manager) watchWriteErrors(it *item) {
+	it.t.SetOnWriteChunkError(func(err error) {
+		log.Printf("torrent %s: disk write failed: %v", it.Hash[:8], err)
+		m.mu.Lock()
+		it.err = "Can't write to disk: " + err.Error()
+		m.mu.Unlock()
+		it.t.DisallowDataDownload()
+	})
+}
+
+// AddStream adds a torrent purely for streaming: nothing is queued for download except what the
+// player reads, and the torrent and its data are removed when playback has been idle for a while.
+// A torrent the user already has is left as it is.
+func (m *Manager) AddStream(uri string) (string, error) {
+	h, err := m.AddURL(uri, true)
+	if err != nil {
+		if err.Error() == "already added" {
+			return h, nil // already in the list: play it as it is
+		}
+		return "", err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if it, ok := m.items[h]; ok {
+		it.Sequential = false
+		m.saveLocked()
+	}
+	return h, nil
+}
+
+var streamIdleGrace = 4 * time.Minute
 
 // ---- control ----
 
@@ -447,11 +563,19 @@ func (m *Manager) Remove(hash string, deleteFiles bool) error {
 		}
 		_ = paths
 	}
+	streamDir := ""
+	if it.StreamOnly {
+		streamDir = streamCacheDir(it.Dir, it.Hash)
+		root = ""
+	}
 	it.t.Drop()
 	delete(m.items, it.Hash)
 	_ = os.Remove(m.torrentFile(it.Hash))
 	m.saveLocked()
 	m.mu.Unlock()
+	if streamDir != "" {
+		_ = os.RemoveAll(streamDir) // stream-only data is temporary: always cleaned up
+	}
 	if deleteFiles && root != "" {
 		if isDir {
 			_ = os.RemoveAll(root)
@@ -538,6 +662,7 @@ type TView struct {
 	ETA        int64   `json:"eta"`
 	Paused     bool    `json:"paused"`
 	Sequential bool    `json:"sequential"`
+	StreamOnly bool    `json:"streamOnly,omitempty"`
 	HasInfo    bool    `json:"hasInfo"`
 	Added      int64   `json:"added"`
 	Uploaded   int64   `json:"uploaded"`
@@ -606,7 +731,7 @@ func (m *Manager) State() State {
 }
 
 func (m *Manager) view(it *item) TView {
-	v := TView{Hash: it.Hash, Name: it.Name, Paused: it.Paused, Sequential: it.Sequential,
+	v := TView{Hash: it.Hash, Name: it.Name, Paused: it.Paused, Sequential: it.Sequential, StreamOnly: it.StreamOnly,
 		Added: it.Added, Down: it.downRate, Up: it.upRate, Err: it.err}
 	stats := it.t.Stats()
 	v.Peers = stats.ActivePeers
@@ -724,6 +849,54 @@ func (m *Manager) FilePath(hash string, idx int) (string, error) {
 	return full, nil
 }
 
+var videoExt = map[string]bool{".mp4": true, ".mkv": true, ".avi": true, ".mov": true, ".webm": true, ".m4v": true, ".ts": true, ".wmv": true}
+
+// PickMedia waits (up to wait) for the torrent's metadata and returns the index of the file to
+// play: the largest video file, else the largest media file. It also turns on sequential
+// download so the start of the file arrives first.
+func (m *Manager) PickMedia(hash string, wait time.Duration) (int, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		m.mu.Lock()
+		it, err := m.get(hash)
+		if err != nil {
+			m.mu.Unlock()
+			return -1, err
+		}
+		if it.t.Info() != nil {
+			best, bestVid := -1, -1
+			var bl, bvl int64
+			for i, f := range it.t.Files() {
+				ext := strings.ToLower(filepath.Ext(f.DisplayPath()))
+				if videoExt[ext] && f.Length() > bvl {
+					bestVid, bvl = i, f.Length()
+				}
+				if mediaExt[ext] && f.Length() > bl {
+					best, bl = i, f.Length()
+				}
+			}
+			if bestVid >= 0 {
+				best = bestVid
+			}
+			if best < 0 {
+				m.mu.Unlock()
+				return -1, errors.New("no video file in this torrent")
+			}
+			if !it.Sequential && !it.StreamOnly {
+				it.Sequential = true
+				m.saveLocked()
+			}
+			m.mu.Unlock()
+			return best, nil
+		}
+		m.mu.Unlock()
+		if time.Now().After(deadline) {
+			return -1, errors.New("couldn't get the file list from peers yet (no seeds reachable?) — try again in a moment")
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+}
+
 // StreamFile returns a reader for HTTP streaming of a file while it downloads.
 func (m *Manager) StreamFile(hash string, idx int) (torrent.Reader, *torrent.File, error) {
 	m.mu.Lock()
@@ -751,14 +924,24 @@ func (m *Manager) StreamFile(hash string, idx int) (torrent.Reader, *torrent.Fil
 		it.Skip = ns
 		it.skipDone = false
 	}
-	f.SetPriority(types.PiecePriorityNormal)
+	if !it.StreamOnly {
+		f.SetPriority(types.PiecePriorityNormal)
+	}
+	if it.StreamOnly {
+		// Stream-only files are sparse, so only the played part needs room; keep a margin of
+		// the read-ahead window plus 256 MB so playback can't fill the drive.
+		need := streamReadahead(f.Length()) + 256<<20
+		if free := freeDisk(it.Dir); free > 0 && free < need {
+			return nil, nil, fmt.Errorf("not enough free disk space to stream this (%d MB free, need about %d MB)", free>>20, need>>20)
+		}
+	}
 	it.Paused = false
 	it.queued = false
 	it.streamTil = time.Now().Add(30 * time.Second)
 	it.t.AllowDataDownload()
 	r := f.NewReader()
-	r.SetResponsive()
-	r.SetReadahead(8 << 20)
+	tuneReader(r, f)
+	m.prefetchTail(it, f)
 	return r, f, nil
 }
 
@@ -798,7 +981,17 @@ func (m *Manager) tickLoop() {
 func (m *Manager) tick() {
 	var totD, totU float64
 	active := 0
+	var expired []string
 	for _, it := range m.sorted() {
+		if it.StreamOnly {
+			last := time.Unix(0, it.Added)
+			if it.streamTil.After(last) {
+				last = it.streamTil
+			}
+			if time.Since(last) > streamIdleGrace {
+				expired = append(expired, it.Hash)
+			}
+		}
 		stats := it.t.Stats()
 		rd := stats.BytesReadUsefulData.Int64()
 		wr := stats.BytesWrittenData.Int64()
@@ -845,7 +1038,7 @@ func (m *Manager) tick() {
 		}
 		if !it.skipDone {
 			for i, f := range it.t.Files() {
-				if contains(it.Skip, i) {
+				if contains(it.Skip, i) || it.StreamOnly {
 					f.SetPriority(types.PiecePriorityNone)
 				} else {
 					f.SetPriority(types.PiecePriorityNormal)
@@ -888,6 +1081,11 @@ func (m *Manager) tick() {
 			active++
 			it.t.AllowDataDownload()
 			it.t.AllowDataUpload()
+		case it.StreamOnly:
+			// stream-only and nobody is watching: fetch nothing more (it's removed after the
+			// idle grace, or resumes the moment a player opens it again)
+			it.t.DisallowDataDownload()
+			it.t.DisallowDataUpload()
 		default:
 			if active < m.set.MaxActive {
 				active++
@@ -907,6 +1105,9 @@ func (m *Manager) tick() {
 		}
 	}
 	m.totalDn, m.totalUp = totD, totU
+	for _, h := range expired { // tick holds m.mu; Remove takes it, so run it after we return
+		go func(h string) { _ = m.Remove(h, true) }(h)
+	}
 }
 
 // sequentialWindow gives high priority to the next N missing pieces of the

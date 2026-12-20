@@ -148,3 +148,38 @@ func toast(title, body string) {
 	hideCmd(c)
 	_ = c.Start()
 }
+
+// findVLC locates vlc.exe (registry install dir, the usual folders, then PATH).
+func findVLC() string {
+	var c []string
+	for _, key := range []string{`HKLM\SOFTWARE\VideoLAN\VLC`, `HKLM\SOFTWARE\WOW6432Node\VideoLAN\VLC`, `HKCU\SOFTWARE\VideoLAN\VLC`} {
+		out, err := exec.Command("reg", "query", key, "/v", "InstallDir").Output()
+		if err != nil {
+			continue
+		}
+		for _, ln := range strings.Split(string(out), "\n") {
+			if i := strings.Index(ln, "REG_SZ"); i >= 0 {
+				c = append(c, filepath.Join(strings.TrimSpace(ln[i+6:]), "vlc.exe"))
+			}
+		}
+	}
+	for _, env := range []string{"ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "LOCALAPPDATA"} {
+		if d := os.Getenv(env); d != "" {
+			c = append(c, filepath.Join(d, "VideoLAN", "VLC", "vlc.exe"), filepath.Join(d, "Programs", "VideoLAN", "VLC", "vlc.exe"))
+		}
+	}
+	for _, p := range c {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	if p, err := exec.LookPath("vlc.exe"); err == nil {
+		return p
+	}
+	return ""
+}
+
+func launchVLC(vlc, url string) error {
+	// patient with slow starts: buffer a few seconds and reconnect if the link drops
+	return exec.Command(vlc, "--http-reconnect", "--network-caching=5000", url).Start()
+}

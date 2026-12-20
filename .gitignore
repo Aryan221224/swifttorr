@@ -1,4 +1,10 @@
 *.exe
+*.test
 /swifttorr
 /torrwin
-*.test
+# the bundled player (shipped in the release zip, not in git)
+/vlc/
+# stream cache and anything downloaded when the repo folder is used as the download folder
+/*/
+!/web/
+!/assets/

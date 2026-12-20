@@ -31,6 +31,7 @@ type Result struct {
 	Date       int64  `json:"date"`
 	Source     string `json:"source"`
 	Category   string `json:"category,omitempty"`
+	Video      bool   `json:"video,omitempty"` // playable video: the UI offers Stream / VLC for these
 }
 
 // SearchOpts: Type is "" (any) or one of audio, video, ebook, software.
@@ -202,6 +203,9 @@ func Search(o SearchOpts) ([]Result, map[string]string) {
 		}
 		out = append(out, x)
 	}
+	for i := range out {
+		out[i].Video = isVideo(out[i], o.Type)
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Seeds > out[j].Seeds })
 	// one of the two Pirate Bay routes failing is normal (apibay is often blocked): only report
 	// them when neither answered
@@ -293,6 +297,7 @@ func searchApibay(ctx context.Context, o SearchOpts) ([]Result, error) {
 		NumFiles string `json:"num_files"`
 		Size     string `json:"size"`
 		Added    string `json:"added"`
+		Category string `json:"category"`
 	}
 	if err := getJSON(ctx, "https://apibay.org/q.php?cat="+apibayCat[o.Type]+"&q="+url.QueryEscape(o.Query), &rows); err != nil {
 		return nil, err
@@ -304,9 +309,48 @@ func searchApibay(ctx context.Context, o SearchOpts) ([]Result, error) {
 		}
 		out = append(out, Result{Title: r.Name, Hash: r.InfoHash, Magnet: magnetFor(r.InfoHash, r.Name), Size: atoi64(r.Size),
 			Seeds: atoi(r.Seeders), Leech: atoi(r.Leechers), Files: atoi(r.NumFiles),
-			Date: atoi64(r.Added), Source: tpbName})
+			Date: atoi64(r.Added), Source: tpbName, Category: tpbCategory(r.Category)})
 	}
 	return out, nil
+}
+
+// tpbCategory turns The Pirate Bay's numeric category (2xx = video) into a label.
+func tpbCategory(c string) string {
+	if c == "" {
+		return ""
+	}
+	switch c[0] {
+	case '1':
+		return "Audio"
+	case '2':
+		return "Video"
+	case '3':
+		return "Applications"
+	case '4':
+		return "Games"
+	}
+	return ""
+}
+
+var videoTitleRe = regexp.MustCompile(`(?i)\b(2160p|1080p|720p|480p|4k|uhd|bluray|blu-ray|brrip|bdrip|webrip|web-dl|hdrip|dvdrip|hdtv|hdcam|telesync|x264|x265|h\.?264|h\.?265|hevc|remux|s\d{1,2}e\d{1,3})\b`)
+
+// isVideo says whether a result is a playable video, so the UI can offer Stream / VLC.
+func isVideo(r Result, typ string) bool {
+	if typ == "video" {
+		return true
+	}
+	switch r.Source {
+	case "yts", "nyaa":
+		return true
+	}
+	c := strings.ToLower(r.Category)
+	switch {
+	case strings.HasPrefix(c, "movies"), strings.HasPrefix(c, "tv"), strings.HasPrefix(c, "anime"), strings.HasPrefix(c, "video"):
+		return true
+	case c != "":
+		return false // categorised as audio, books, software, games...
+	}
+	return videoTitleRe.MatchString(r.Title)
 }
 
 type knabenHit struct {

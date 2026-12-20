@@ -1,37 +1,51 @@
-# SwiftTorr
+<p align="center"><img src="assets/logo-256.png" width="128" alt="SwiftTorr logo"></p>
 
-A tiny, fast torrent client for Windows. One ~18 MB `.exe`, no installer, no Electron, ~23 MB RAM idle.
+<h1 align="center">SwiftTorr</h1>
+<p align="center">Search, press Play, watch. A light, fast torrent app for Windows with its own built-in video player.</p>
 
 ## Download
-**[Download SwiftTorr.exe (latest)](https://github.com/Aryan221224/swifttorr/releases/latest/download/SwiftTorr.exe)**: a single file, no installer. Double-click to run (Windows 10/11, 64-bit). Needs Microsoft Edge or Chrome, which Windows already has, for the app window.
-The exe is unsigned, so Windows SmartScreen may warn on first run: click *More info*, then *Run anyway*. All releases: https://github.com/Aryan221224/swifttorr/releases
+**[Download SwiftTorr for Windows (zip)](https://github.com/Aryan221224/swifttorr/releases/latest/download/SwiftTorr-windows-x64.zip)**: unzip anywhere and run `SwiftTorr.exe` (Windows 10/11, 64-bit). No installer.
 
-Built in Go on [anacrolix/torrent](https://github.com/anacrolix/torrent) with a macOS-style web UI served from the exe and shown in an Edge/Chrome app window.
+- The zip holds `SwiftTorr.exe` and the `vlc` folder with the built-in player. Keep them together.
+- `SwiftTorr.exe` alone also works, without the built-in player: Play then opens the VLC app if it is installed.
+- The exe is unsigned, so Windows SmartScreen may warn on first run: click *More info*, then *Run anyway*.
+- All releases: https://github.com/Aryan221224/swifttorr/releases
 
-## Features
-- Magnet links, `.torrent` files and `.torrent` URLs; drag and drop, or press **Ctrl+V** anywhere to add a magnet
-- Built-in search tuned to match TorrDroid: The Pirate Bay results sorted by seeders (direct, plus a Knaben mirror that works when apibay is blocked), with an optional **More sources** switch (1337x, LimeTorrents, YTS, Nyaa, Torrents-CSV, Internet Archive)
-- **Torrent type** filter (audio / video / ebook / software) and **watched searches**: set a retry interval and SwiftTorr keeps searching in the background until something turns up, then notifies you or, with *Download if available*, adds the top result (most seeders)
-- Choose individual files, sequential download, **stream while downloading** (browser, VLC, mpv)
-- Queue, speed limits, seeding control, resume after restart
-- DHT, PEX, LAN discovery, uTP + TCP, protocol encryption, UPnP / NAT-PMP
-- Windows tray icon, start with Windows, default handler for `magnet:` links and `.torrent` files, keeps the PC awake while downloading
-- Local-only web server (127.0.0.1) protected by a secret token and Host check
+## What it does
+**Search and play**
+- Search screen in a macOS-style design: type a name, pick Videos / Everything / Music / Software / Books, and press **Play** on any video result.
+- Each result shows its quality (4K, 1080p, 720p, SD), tags (Dolby Vision, HDR, REMUX, HEVC, Atmos, and a warning on CAM copies), how fast it will download (seed health) and roughly what connection speed it needs.
+- Filter by quality, sort by fastest, smallest, best quality or newest; recent searches are one click away.
+- Sources: The Pirate Bay sorted by seeders (plus a Knaben mirror), with an optional *More sources* switch (1337x, LimeTorrents, YTS, Nyaa, Torrents-CSV, Internet Archive).
+- *Watch for it*: keeps searching in the background until something turns up, then notifies you or downloads it.
 
-## Speed tuning
-100 connections per torrent, 50 dials/s, large peer reserve and unverified-data window, multi-core hashing, fresh public tracker list at startup.
-In a synthetic benchmark (160 slow peers) this was ~76% faster than the library defaults. Run it yourself: `BENCH=1 ABLATE=1 go test -run TestBench -v`.
+**Built-in player** (VLC's engine, libvlc)
+- Plays almost any format, including 4K HEVC / HDR / Dolby Vision, TrueHD and DTS, with hardware decoding.
+- Streams without saving: only the part being watched is fetched, and it is deleted shortly after the player closes.
+- Smart buffering: if your connection is slower than the video, the player waits once, shows how long, and then plays to the end without stopping. Press Space to start anyway.
+- Seek bar that shows what is already downloaded, ±10 s, volume, audio and subtitle tracks, fullscreen with an auto-hiding bar.
+- Keys: Space play/pause · ←/→ 5 s (Shift 30 s, Ctrl 60 s) · ↑/↓ volume · M mute · F fullscreen · A / S next audio / subtitle track.
+
+**Downloads**
+- Magnet links, `.torrent` files and URLs; drag and drop, or Ctrl+V anywhere.
+- Choose files, sequential download, queue, speed limits, seeding control, resume after restart.
+- DHT, PEX, LAN discovery, uTP + TCP, protocol encryption, UPnP / NAT-PMP.
+- Tray icon, start with Windows, default app for `magnet:` links and `.torrent` files, keeps the PC awake while downloading.
+- Local-only web server (127.0.0.1) protected by a secret token and a Host check.
+
+## Streaming, honestly
+A stream can only play smoothly if the download keeps up with the video's bitrate. A 2 GB 1080p film needs about 2–3 Mbit/s; a 90 GB 4K remux needs about 140 Mbit/s. SwiftTorr fetches the bytes right at the playhead first, keeps a read-ahead window sized to the file's bitrate, grabs the container index at the end of the file early, and, when the line is too slow, buffers once up front instead of stalling again and again.
 
 ## Build
 ```
 go test ./...
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H=windowsgui" -o SwiftTorr.exe .
 ```
-Prebuilt exe: see Releases. It is unsigned, so SmartScreen will warn (More info, Run anyway).
+No cgo: libvlc is loaded at run time. For the built-in player, put a `vlc` folder next to the exe holding `libvlc.dll`, `libvlccore.dll` and `plugins\` from a 64-bit VLC 3.x install (run `vlc-cache-gen.exe plugins` after trimming plugins). Without it, SwiftTorr uses an installed VLC if it finds one.
 
 ## Notes
 - Data lives in `%APPDATA%\SwiftTorr` (state, `.torrent` copies, log).
 - Only download and share content you have the right to. Search results come from third-party sites.
-- Tested on Linux (engine, API, security guards); the Windows-specific parts (tray, toast, file association, autostart, folder picker) need testing on a real PC.
 
-MIT licensed.
+## License
+SwiftTorr is MIT licensed. The built-in player uses [VLC / libvlc](https://www.videolan.org/vlc/libvlc.html) by VideoLAN, licensed under the LGPL 2.1 or later; its license (`vlc\COPYING.txt`) ships in the release zip and its source is available at https://code.videolan.org/videolan/vlc.

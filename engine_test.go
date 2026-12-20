@@ -162,6 +162,95 @@ func TestFileSelectionPauseSequentialStream(t *testing.T) {
 	}
 }
 
+// /stream/<hash>/best waits for metadata, picks the main video, turns on sequential and serves it.
+func TestStreamBest(t *testing.T) {
+	tb, data, addr := seeder(t, 2<<20, "movie.mkv")
+	m := newMgr(t)
+	hash, _ := m.AddTorrentBytes(tb)
+	m.items[hash].t.AddPeers([]torrent.PeerInfo{{Addr: mustAddr(addr), Trusted: true}})
+	srv := &Server{m: m, token: "tok0123456789tok0123456789tok01"}
+	req := httptest.NewRequest("GET", "http://127.0.0.1:7676/stream/"+hash+"/best", nil)
+	req.Header.Set("X-Token", srv.token)
+	req.Header.Set("Range", "bytes=500000-500499")
+	rr := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { srv.Handler().ServeHTTP(rr, req); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("stream/best timed out")
+	}
+	if rr.Code != 206 {
+		t.Fatalf("want 206 got %d: %s", rr.Code, rr.Body.String())
+	}
+	body, _ := io.ReadAll(rr.Body)
+	if !bytes.Equal(body, data[500000:500500]) {
+		t.Fatal("streamed bytes differ")
+	}
+	if !m.items[hash].Sequential {
+		t.Fatal("best-stream should enable sequential download")
+	}
+	// unknown torrent / no video
+	if _, err := m.PickMedia("0000000000000000000000000000000000000000", time.Second); err == nil {
+		t.Fatal("expected error for unknown torrent")
+	}
+}
+
+// Stream-only torrents fetch just what the player reads and are deleted once playback stops.
+func TestStreamOnlyFetchesLittleAndCleansUp(t *testing.T) {
+	tb, data, addr := seeder(t, 8<<20, "movie.mkv")
+	m := newMgr(t)
+	magnet := "magnet:?xt=urn:btih:" + func() string { mi, _ := metainfo.Load(bytes.NewReader(tb)); return mi.HashInfoBytes().HexString() }()
+	hash, err := m.AddStream(magnet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := m.items[hash]
+	if !it.StreamOnly || it.Sequential {
+		t.Fatalf("stream-only flags wrong: %+v", it.saved)
+	}
+	// metadata comes from the peer; then range-read a little of the middle of the file
+	it.t.AddPeers([]torrent.PeerInfo{{Addr: mustAddr(addr), Trusted: true}})
+	srv := &Server{m: m, token: "tok0123456789tok0123456789tok01"}
+	req := httptest.NewRequest("GET", "http://127.0.0.1:7676/stream/"+hash+"/best", nil)
+	req.Header.Set("X-Token", srv.token)
+	req.Header.Set("Range", "bytes=4000000-4000999")
+	rr := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { srv.Handler().ServeHTTP(rr, req); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("stream timed out")
+	}
+	body, _ := io.ReadAll(rr.Body)
+	if rr.Code != 206 || !bytes.Equal(body, data[4000000:4001000]) {
+		t.Fatalf("bad stream: %d", rr.Code)
+	}
+	time.Sleep(2 * time.Second)
+	m.mu.Lock()
+	var got int64
+	for _, f := range it.t.Files() {
+		got += f.BytesCompleted()
+	}
+	m.mu.Unlock()
+	if got >= int64(len(data))/2 {
+		t.Fatalf("stream-only fetched %d of %d bytes: should only read what is played", got, len(data))
+	}
+	// playback over: after the idle grace the torrent and its data go away
+	old := streamIdleGrace
+	streamIdleGrace = 500 * time.Millisecond
+	defer func() { streamIdleGrace = old }()
+	m.mu.Lock()
+	it.streamTil = time.Now().Add(-time.Hour)
+	m.mu.Unlock()
+	waitFor(t, "stream-only torrent removed", 15*time.Second, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return len(m.items) == 0
+	})
+}
+
 func TestAPIGuards(t *testing.T) {
 	m := newMgr(t)
 	srv := &Server{m: m, token: "tok0123456789tok0123456789tok01", show: func() {}, quit: func() {}}
@@ -219,5 +308,56 @@ func TestParseTrackers(t *testing.T) {
 	got := parseTrackers([]byte(in))
 	if len(got) != 3 || got[0] != "udp://a.example:80/announce" || got[2] != "https://c.example/announce" {
 		t.Fatalf("parseTrackers = %v", got)
+	}
+}
+
+// Playing and downloading are separate: pressing Download on a torrent that is only being
+// streamed turns it into a normal, kept download of the whole file.
+func TestDownloadAfterStreamKeepsFullFile(t *testing.T) {
+	tb, data, addr := seeder(t, 4<<20, "film.mkv")
+	m := newMgr(t)
+	mi, _ := metainfo.Load(bytes.NewReader(tb))
+	magnet := "magnet:?xt=urn:btih:" + mi.HashInfoBytes().HexString()
+	hash, err := m.AddStream(magnet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.items[hash].t.AddPeers([]torrent.PeerInfo{{Addr: mustAddr(addr), Trusted: true}})
+	waitFor(t, "metadata", 15*time.Second, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.items[hash].t.Info() != nil
+	})
+	h2, err := m.AddURL(magnet) // the Download button
+	if err != nil || h2 != hash {
+		t.Fatalf("download after stream: %v %v", h2, err)
+	}
+	m.mu.Lock()
+	it := m.items[hash]
+	stream := it.StreamOnly
+	m.mu.Unlock()
+	if stream {
+		t.Fatal("still stream-only after Download")
+	}
+	it.t.AddPeers([]torrent.PeerInfo{{Addr: mustAddr(addr), Trusted: true}})
+	waitFor(t, "full download", 30*time.Second, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return it.t.BytesMissing() == 0
+	})
+	got, err := os.ReadFile(filepath.Join(m.set.DownloadDir, "film.mkv"))
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("downloaded file wrong: %v", err)
+	}
+	// and it is not cleaned up like a stream
+	old := streamIdleGrace
+	streamIdleGrace = 200 * time.Millisecond
+	defer func() { streamIdleGrace = old }()
+	time.Sleep(3 * time.Second)
+	m.mu.Lock()
+	_, kept := m.items[hash]
+	m.mu.Unlock()
+	if !kept {
+		t.Fatal("a real download was removed like a stream")
 	}
 }
