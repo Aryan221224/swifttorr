@@ -258,6 +258,7 @@ type uiPlayer struct {
 	smartDone  time.Time // last time a smart wait ended (no new one right after)
 	smartOff   time.Time // the user chose to play anyway: don't intervene until then
 	waitETA    float64
+	bitrate    float64 // the video's average bytes/s, measured from its size and length
 
 	buffering atomic.Int32 // percent*10, or -1 when not buffering
 	evState   atomic.Int32 // last libvlc event type (error / ended)
@@ -832,7 +833,8 @@ func (p *uiPlayer) status(v view) (string, uintptr) {
 	}
 	if p.smartWait {
 		if p.waitETA > 0 {
-			return fmt.Sprintf("Buffering ahead so it won't stop · ready in ~%s · Space to start now", fmtWait(p.waitETA)), colDim
+			return fmt.Sprintf("Buffering ahead · ready in ~%s · your speed %.0f of the %.0f Mbit/s this video needs · Space to start now",
+				fmtWait(p.waitETA), p.rateEMA*8/1e6, p.bitrate*8/1e6), colDim
 		}
 		return "Buffering ahead so it won't stop…", colDim
 	}
@@ -899,6 +901,7 @@ func (p *uiPlayer) smartTick() {
 		return
 	}
 	bitrate := float64(flen) / (float64(length) / 1000)
+	p.bitrate = bitrate
 	remain := float64(length-cur) / 1000
 	if done { // everything to the end is here: nothing can stall any more
 		p.aheadSec = remain
@@ -915,8 +918,8 @@ func (p *uiPlayer) smartTick() {
 	}
 	p.aheadSec = float64(ahead) / bitrate
 	need := min((bitrate-p.rateEMA)*remain*1.1, float64(flen)*(1-frac))
-	if cache > 0 { // the rolling cache can only hold so much ahead of the playhead
-		need = min(need, float64(cache)*0.65)
+	if cache > 0 { // the reader fetches 70% of the cache ahead: wait for most of that, never more
+		need = min(need, float64(cache)*0.6)
 	}
 	st := p.vp.state()
 	if p.smartWait {
@@ -1125,7 +1128,11 @@ func (p *uiPlayer) trackMenu(spu bool, host uintptr, anchor rect) {
 	}
 	pt := point{anchor.l, anchor.t}
 	pClient2.Call(host, uintptr(unsafe.Pointer(&pt)))
+	// a popup menu only stays open if its owner is the foreground window (and the WM_NULL
+	// afterwards is Microsoft's documented fix for menus that won't close)
+	pForeWnd.Call(p.hwnd)
 	id, _, _ := pTrack.Call(m, tpmReturn|tpmBottom, uintptr(pt.x), uintptr(pt.y), 0, p.hwnd, 0)
+	pPostMsg.Call(p.hwnd, 0, 0, 0)
 	if i := int(id) - 1000; id != 0 && i >= 0 && i < len(list) {
 		p.vp.setTrack(spu, list[i].ID)
 	}

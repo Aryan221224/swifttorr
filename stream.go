@@ -35,13 +35,15 @@ func streamHotWindow(size int64) int64 {
 }
 
 // tuneReader applies the readahead window for file f to a reader. cache > 0 is the rolling-cache
-// size of a stream-only torrent: there the reader looks further ahead (up to ~90 s of video,
-// within 70% of the cache), so a high-bitrate file keeps a deep buffer of whatever the swarm can
-// deliver; recycled pieces behind the playhead make room for it.
+// size of a stream-only torrent: there the reader looks ahead over 70% of the cache, so a
+// high-bitrate file keeps a deep buffer of whatever the swarm can deliver; recycled pieces behind
+// the playhead make room for it.
 func tuneReader(r torrent.Reader, f *torrent.File, cache int64) {
 	ra := streamReadahead(f.Length())
 	if cache > 0 {
-		ra = max(ra, min(int64(streamBitrate(f.Length())*90), cache*7/10))
+		// fill the cache: on a line slower than the video this is the buffer the player waits
+		// for (see smartTick), on a fast line it is a deep cushion; disk use stays at the cache
+		ra = max(ra, cache*7/10)
 	}
 	r.SetResponsive() // hand data to the player as soon as chunks arrive, don't wait for piece hashing
 	r.SetReadaheadFunc(func(torrent.ReadaheadContext) int64 { return ra })
