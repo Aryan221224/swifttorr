@@ -82,6 +82,8 @@ var extraProviders = []provider{
 	{"bitsearch", searchBitSearch},
 	{"rutor", searchRutor},
 	{"tokyotosho", searchTokyoTosho},
+	{"xxxclub", searchXXXClub}, // only with Safe search off
+	{"kickass", searchKat},
 }
 
 var searchClient = &http.Client{Timeout: 10 * time.Second}

@@ -222,3 +222,17 @@ func (p ringPiece) Completion() storage.Completion {
 	defer r.mu.Unlock()
 	return storage.Completion{Ok: true, Complete: r.complete[p.i]}
 }
+
+// spare is how many pieces the cache can take without touching data the player may still need:
+// free slots plus finished pieces before piece `behind` (already played).
+func (r *ringStore) spare(behind int) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := int(r.maxSlots) - len(r.slotOf)
+	for p := range r.slotOf {
+		if p < behind && r.complete[p] && !r.pinned[p] {
+			n++
+		}
+	}
+	return n
+}

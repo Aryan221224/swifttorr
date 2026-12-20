@@ -428,7 +428,9 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 		}
-		rd, f, err := s.m.StreamFile(r.PathValue("hash"), idx)
+		peek, _ := strconv.Atoi(r.URL.Query().Get("peek"))
+		peek = min(max(peek, 0), 2)
+		rd, f, tor, err := s.m.streamFile(r.PathValue("hash"), idx, peek)
 		if err != nil {
 			fail(w, err, 404)
 			return
@@ -458,10 +460,22 @@ func (s *Server) Handler() http.Handler {
 		} else {
 			w.Header().Set("Content-Type", "application/octet-stream")
 		}
-		// keep the next ~12 s of video at top priority, following the player's position
+		if peek > 0 { // a timeline-peek connection: none of the player machinery below
+			var src io.ReadSeeker = rd
+			if peek == 2 {
+				h := r.PathValue("hash")
+				g := newGateReader(r.Context(), rd, tor, f, func() bool { return s.m.storyboardRoom(h) })
+				defer g.release()
+				src = g
+			}
+			http.ServeContent(earlyFlush{w}, r, filepath.Base(f.DisplayPath()), time.Time{}, src)
+			return
+		}
+		// keep the next ~15 s of video at top priority, following the player's position
 		var sent atomic.Int64
 		start := rangeStart(r.Header.Get("Range"))
 		hash, fidx := r.PathValue("hash"), idx
+		lr := &logReader{Reader: rd, hash: hash}
 		var win hotWindow
 		hotStop := make(chan struct{})
 		defer func() { close(hotStop); s.m.StreamHotRelease(hash, &win) }()
@@ -469,7 +483,7 @@ func (s *Server) Handler() http.Handler {
 			tk := time.NewTicker(700 * time.Millisecond)
 			defer tk.Stop()
 			for {
-				s.m.StreamHot(hash, fidx, start+sent.Load(), &win)
+				s.m.StreamHot(hash, fidx, start+sent.Load(), lr.waiting(), &win)
 				select {
 				case <-hotStop:
 					return
@@ -477,7 +491,7 @@ func (s *Server) Handler() http.Handler {
 				}
 			}
 		}()
-		http.ServeContent(earlyFlush{countingResponse{w, &sent}}, r, filepath.Base(f.DisplayPath()), time.Time{}, &logReader{Reader: rd, hash: hash})
+		http.ServeContent(earlyFlush{countingResponse{w, &sent}}, r, filepath.Base(f.DisplayPath()), time.Time{}, lr)
 	}))
 	return mux
 }
@@ -491,11 +505,30 @@ type logReader struct {
 	torrent.Reader
 	hash  string
 	reads int
+	since atomic.Int64 // unix ns when the read in progress started (0: none)
+}
+
+// waiting is how long the player has been blocked in a read (0 when it isn't waiting on us:
+// reading cached data, or paused).
+func (l *logReader) waiting() time.Duration {
+	if t := l.since.Load(); t != 0 {
+		return time.Since(time.Unix(0, t))
+	}
+	return 0
 }
 
 func (l *logReader) Read(p []byte) (int, error) {
 	t0 := time.Now()
+	l.since.Store(t0.UnixNano())
+	defer l.since.Store(0)
 	n, err := l.Reader.Read(p)
+	// The library fails reads with this error while the torrent's downloading is switched off
+	// (paused, queued, or idle between players); if it comes straight back on, carry on rather
+	// than end the player's stream. A torrent that stays off still ends it after a few seconds.
+	for tries := 0; n == 0 && err != nil && strings.Contains(err.Error(), "downloading disabled") && tries < 40; tries++ {
+		time.Sleep(75 * time.Millisecond)
+		n, err = l.Reader.Read(p)
+	}
 	l.reads++
 	if err != nil || (l.reads <= 3 && n == 0) {
 		log.Printf("stream %s: read #%d returned n=%d err=%v after %s (want %d)", l.hash[:8], l.reads, n, err, time.Since(t0).Round(time.Millisecond), len(p))

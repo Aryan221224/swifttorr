@@ -198,7 +198,7 @@ func TestStreamBest(t *testing.T) {
 
 // Stream-only torrents fetch just what the player reads and are deleted once playback stops.
 func TestStreamOnlyFetchesLittleAndCleansUp(t *testing.T) {
-	tb, data, addr := seeder(t, 8<<20, "movie.mkv")
+	tb, data, addr := seeder(t, 64<<20, "movie.mkv")
 	m := newMgr(t)
 	magnet := "magnet:?xt=urn:btih:" + func() string { mi, _ := metainfo.Load(bytes.NewReader(tb)); return mi.HashInfoBytes().HexString() }()
 	hash, err := m.AddStream(magnet)
@@ -214,7 +214,7 @@ func TestStreamOnlyFetchesLittleAndCleansUp(t *testing.T) {
 	srv := &Server{m: m, token: "tok0123456789tok0123456789tok01"}
 	req := httptest.NewRequest("GET", "http://127.0.0.1:7676/stream/"+hash+"/best", nil)
 	req.Header.Set("X-Token", srv.token)
-	req.Header.Set("Range", "bytes=4000000-4000999")
+	req.Header.Set("Range", "bytes=50000000-50000999")
 	rr := httptest.NewRecorder()
 	done := make(chan struct{})
 	go func() { srv.Handler().ServeHTTP(rr, req); close(done) }()
@@ -224,7 +224,7 @@ func TestStreamOnlyFetchesLittleAndCleansUp(t *testing.T) {
 		t.Fatal("stream timed out")
 	}
 	body, _ := io.ReadAll(rr.Body)
-	if rr.Code != 206 || !bytes.Equal(body, data[4000000:4001000]) {
+	if rr.Code != 206 || !bytes.Equal(body, data[50000000:50001000]) {
 		t.Fatalf("bad stream: %d", rr.Code)
 	}
 	time.Sleep(2 * time.Second)

@@ -263,6 +263,13 @@ type uiPlayer struct {
 	buffering atomic.Int32 // percent*10, or -1 when not buffering
 	evState   atomic.Int32 // last libvlc event type (error / ended)
 	icon      uintptr
+
+	// timeline peek (thumb_windows.go)
+	pk       *peeker
+	peekWnd  uintptr
+	peekMs   int64
+	peekX    int32
+	peekSize point
 }
 
 var (
@@ -507,6 +514,12 @@ func (p *uiPlayer) open(j playJob) error {
 	vp.setVolume(lastVol)
 	vp.setMute(p.muted)
 	p.title = j.title
+	p.peekHide()
+	if p.pk != nil {
+		p.pk.stop()
+	}
+	hw := p.hwnd
+	p.pk = newPeeker(p.lib, j.url, j.title, func() { pPostMsg.Call(hw, wmPeekReady, 0, 0) })
 	pSetText.Call(p.hwnd, uintptr(unsafe.Pointer(utf16p(j.title+" — SwiftTorr"))))
 	p.refresh()
 	return nil
@@ -1021,6 +1034,7 @@ func (p *uiPlayer) monitorRect() rect {
 }
 
 func (p *uiPlayer) toggleFullscreen() {
+	p.peekHide()
 	if !p.fullscreen {
 		st, _, _ := pGetStyl.Call(p.hwnd, ^uintptr(15)) // GWL_STYLE (-16)
 		p.savedStyle = st
@@ -1062,6 +1076,7 @@ func (p *uiPlayer) showOverlay() {
 }
 
 func (p *uiPlayer) hideOverlay() {
+	p.peekHide()
 	if p.overlay != 0 {
 		pShowWin.Call(p.overlay, swHide)
 	}
@@ -1203,10 +1218,16 @@ func (p *uiPlayer) barMove(x, y int32) {
 	switch p.drag {
 	case 1:
 		p.dragFrac = p.seekFrac(x)
+		p.peekShow(x)
 	case 2:
 		p.volAt(x)
 	default:
 		h := p.hit(x, y)
+		if h == hSeek {
+			p.peekShow(x)
+		} else {
+			p.peekHide()
+		}
 		if h == p.hover {
 			return
 		}
@@ -1216,6 +1237,9 @@ func (p *uiPlayer) barMove(x, y int32) {
 }
 
 func (p *uiPlayer) barLeave() {
+	if p.drag == 0 {
+		p.peekHide()
+	}
 	if p.hover != hNone && p.drag == 0 {
 		p.hover = hNone
 		p.refresh()
@@ -1230,6 +1254,9 @@ func (p *uiPlayer) barUp() {
 	}
 	if p.drag != 0 {
 		pRelCap.Call()
+	}
+	if p.drag == 1 && p.hover != hSeek {
+		p.peekHide()
 	}
 	p.drag = 0
 	p.refresh()
@@ -1284,6 +1311,11 @@ func (p *uiPlayer) close() {
 	}
 	p.closing = true
 	p.reportPos()
+	p.peekHide()
+	if p.pk != nil {
+		p.pk.stop()
+		p.pk = nil
+	}
 	p.hideOverlay()
 	pShowWin.Call(p.hwnd, swHide)
 	pKillTmr.Call(p.hwnd, timerUI)
@@ -1317,6 +1349,11 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return r
 	}
 	switch msg {
+	case wmPeekReady:
+		if p.peekVisible() {
+			p.peekPlace()
+		}
+		return 0
 	case wmEraseBkgnd:
 		return 1
 	case wmPaint:
@@ -1343,6 +1380,11 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		pSetPos.Call(hwnd, 0, uintptr(rc.l), uintptr(rc.t), uintptr(rc.r-rc.l), uintptr(rc.b-rc.t), swpNoZ|swpNoAct)
 		return 0
 	case wmTimer:
+		if p.pk != nil && p.vp != nil { // the storyboard starts once the length is known
+			if l := p.vp.lengthMs(); l > 0 {
+				p.pk.length.Store(l)
+			}
+		}
 		p.posTick()
 		p.smartTick()
 		p.overlayTick()

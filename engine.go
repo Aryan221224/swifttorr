@@ -103,6 +103,10 @@ type item struct {
 	streamTil time.Time
 	tailDone  map[int]bool // files whose end has already been prefetched for streaming
 	ring      *ringStore   // the rolling cache of a stream-only torrent
+	// the player's latest window (see StreamHot): a new connection far from it is a seek
+	hotLo, hotHi int
+	hotSet       bool
+	lastFlush    time.Time
 }
 
 // Manager owns the torrent client and all torrents.
@@ -155,6 +159,9 @@ func burstFor(kb int) int {
 
 // NewManager creates the client, loads saved state and starts the tick loop.
 func NewManager(cfgDir string, testing bool) (*Manager, error) {
+	if !testing {
+		peekCacheDir = filepath.Join(cfgDir, "thumbs")
+	}
 	if err := os.MkdirAll(filepath.Join(cfgDir, "torrents"), 0o755); err != nil {
 		return nil, err
 	}
@@ -930,18 +937,25 @@ func (m *Manager) PickMedia(hash string, wait time.Duration) (int, error) {
 
 // StreamFile returns a reader for HTTP streaming of a file while it downloads.
 func (m *Manager) StreamFile(hash string, idx int) (torrent.Reader, *torrent.File, error) {
+	r, f, _, err := m.streamFile(hash, idx, 0)
+	return r, f, err
+}
+
+// streamFile is StreamFile for a player (peek 0) or a timeline-peek connection (peek 1 or 2, see
+// peek.go); it also returns the torrent.
+func (m *Manager) streamFile(hash string, idx, peek int) (torrent.Reader, *torrent.File, *torrent.Torrent, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	it, err := m.get(hash)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if it.t.Info() == nil {
-		return nil, nil, errors.New("metadata not ready")
+		return nil, nil, nil, errors.New("metadata not ready")
 	}
 	files := it.t.Files()
 	if idx < 0 || idx >= len(files) {
-		return nil, nil, errors.New("bad file index")
+		return nil, nil, nil, errors.New("bad file index")
 	}
 	f := files[idx]
 	// Watching never turns into downloading: the reader fetches just what is played (its own
@@ -954,7 +968,7 @@ func (m *Manager) StreamFile(hash string, idx int) (torrent.Reader, *torrent.Fil
 			need = it.ring.budget + 256<<20 // the rolling cache never grows past its size
 		}
 		if free := freeDisk(it.Dir); free > 0 && free < need {
-			return nil, nil, fmt.Errorf("not enough free disk space to stream this (%d MB free, need about %d MB)", free>>20, need>>20)
+			return nil, nil, nil, fmt.Errorf("not enough free disk space to stream this (%d MB free, need about %d MB)", free>>20, need>>20)
 		}
 	}
 	it.Paused = false
@@ -966,9 +980,13 @@ func (m *Manager) StreamFile(hash string, idx int) (torrent.Reader, *torrent.Fil
 	if it.ring != nil {
 		cache = it.ring.budget
 	}
-	tuneReader(r, f, cache)
+	if peek > 0 {
+		tuneForPeek(r, peek)
+	} else {
+		tuneReader(r, f, cache)
+	}
 	m.prefetchTail(it, f)
-	return r, f, nil
+	return r, f, it.t, nil
 }
 
 // ---- tick loop: rates, queue, sequential, file selection ----

@@ -81,6 +81,7 @@ func loadLibVLC() (*libvlc, error) {
 		"libvlc_track_description_list_release",
 		"libvlc_video_set_mouse_input", "libvlc_video_set_key_input",
 		"libvlc_event_attach", "libvlc_event_detach",
+		"libvlc_video_set_callbacks", "libvlc_video_set_format_callbacks",
 	} {
 		p, err := dll.FindProc(n)
 		if err != nil {

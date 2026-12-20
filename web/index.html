@@ -458,7 +458,8 @@ function fmtSz(n){if(!n)return"";const g=n/1073741824;if(g>=1)return(Math.round(
 const ICO={dl:'<svg viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7.5L8 11l3.5-3.5M3 13.5h10"/></svg>',more:'<svg viewBox="0 0 16 16"><circle cx="3.5" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="12.5" cy="8" r="1.4"/></svg>',play:'<svg viewBox="0 0 12 12"><path d="M3 1.8v8.4L10.2 6z"/></svg>',ok:'<svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></svg>',save:'<svg viewBox="0 0 16 16"><path d="M4 2.5h8v11L8 10.5l-4 3z"/></svg>',saved:'<svg viewBox="0 0 16 16"><path d="M4 2.5h8v11L8 10.5l-4 3z" fill="currentColor"/></svg>'};
 let sType=localStorage.getItem("swType");if(sType===null)sType="video";
 let sQ="",sO="seeds",sLast=[],sView=[],sGen=0,sHidden=0;
-$("#sMore").checked=localStorage.getItem("swMore")!=="0"; // all sources by default$("#sMore").onchange=e=>localStorage.setItem("swMore",e.target.checked?"1":"0");
+$("#sMore").checked=localStorage.getItem("swMore")!=="0"; // all sources by default
+$("#sMore").onchange=e=>localStorage.setItem("swMore",e.target.checked?"1":"0");
 function setType(t){sType=t;localStorage.setItem("swType",t);$$("#sTypes .chip").forEach(c=>c.classList.toggle("on",c.dataset.t===t))}
 setType(sType);
 $$("#sTypes .chip").forEach(c=>c.onclick=()=>{setType(c.dataset.t);if($("#sq").value.trim())doSearch()});

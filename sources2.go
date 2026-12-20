@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -273,4 +275,169 @@ func filterType(rs []Result, typ string) []Result {
 		out = append(out, r)
 	}
 	return out
+}
+
+// ---- XXXClub (xxxclub.to): adult-only index; searched only with Safe search off ----
+
+var (
+	reXCRow   = regexp.MustCompile(`(?s)<li>\s*<span class="catlabe".*?</li>`)
+	reXCLink  = regexp.MustCompile(`(?s)<a href="/torrents/details/[^"]+" title="" id="#i([0-9a-fA-F]{40})"[^>]*>(.*?)</a>`)
+	reXCCat   = regexp.MustCompile(`(?s)<lable class="catla">(?:<i[^>]*></i>)?\s*([^<]+?)\s*</lable>`)
+	reXCSize  = regexp.MustCompile(`class="siz[^"]*">([^<]*)<`)
+	reXCSeed  = regexp.MustCompile(`class="see[^"]*">\s*(\d+)`)
+	reXCLeech = regexp.MustCompile(`class="lee[^"]*">\s*(\d+)`)
+	reXCAdded = regexp.MustCompile(`class="adde[^"]*">\s*([^<]+?)\s*<`)
+	reTags    = regexp.MustCompile(`<[^>]+>`)
+)
+
+// parseXXXClub reads a search page. Each row also has a decoy link positioned off-screen; only
+// the real one points at /torrents/details/ and carries the info-hash in its id.
+func parseXXXClub(page string) []Result {
+	var out []Result
+	for _, row := range reXCRow.FindAllString(page, -1) {
+		lm := reXCLink.FindStringSubmatch(row)
+		if lm == nil {
+			continue
+		}
+		h := strings.ToUpper(lm[1])
+		title := strings.TrimSpace(html.UnescapeString(reTags.ReplaceAllString(lm[2], "")))
+		if title == "" {
+			continue
+		}
+		r := Result{Title: title, Hash: h, Magnet: magnetFor(h, title), Source: "XXXClub", Adult: true, Category: "XXX"}
+		if c := reXCCat.FindStringSubmatch(row); c != nil {
+			r.Category = "XXX · " + strings.TrimSpace(html.UnescapeString(c[1]))
+		}
+		if s := reXCSize.FindStringSubmatch(row); s != nil {
+			r.Size = sizeOf(s[1])
+		}
+		if s := reXCSeed.FindStringSubmatch(row); s != nil {
+			r.Seeds = atoi(s[1])
+		}
+		if s := reXCLeech.FindStringSubmatch(row); s != nil {
+			r.Leech = atoi(s[1])
+		}
+		if s := reXCAdded.FindStringSubmatch(row); s != nil {
+			if t, err := time.Parse("02 Jan 2006 15:04:05", s[1]); err == nil {
+				r.Date = t.Unix()
+			}
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func searchXXXClub(ctx context.Context, o SearchOpts) ([]Result, error) {
+	if !o.Unsafe || (o.Type != "" && o.Type != "video") {
+		return nil, nil
+	}
+	page, err := getPage(ctx, "https://xxxclub.to/torrents/search/all/"+url.PathEscape(o.Query))
+	if err != nil {
+		return nil, err
+	}
+	rs := parseXXXClub(page)
+	if o.Type == "video" { // image sets aren't video
+		kept := rs[:0]
+		for _, r := range rs {
+			if !strings.Contains(strings.ToLower(r.Category), "image") {
+				kept = append(kept, r)
+			}
+		}
+		rs = kept
+	}
+	return rs, nil
+}
+
+// ---- Kickass Torrents (kickasstorrents.to): general index with a large XXX section. The list
+// has no magnets, so the detail pages of the best-seeded rows are fetched in parallel. ----
+
+var (
+	reKatRow   = regexp.MustCompile(`(?s)<tr class="(?:odd|even)"\s*>.*?</tr>`)
+	reKatLink  = regexp.MustCompile(`(?s)href="(/[^"]+-t\d+\.html)"\s*class="cellMainLink">(.*?)</a>`)
+	reKatCat   = regexp.MustCompile(`(?s)in <span>\s*<strong>\s*<a href="/([a-z0-9-]+)/">\s*([^<]+?)\s*</a>(?:\s*&gt;\s*<a href="[^"]*">\s*([^<]+?)\s*</a>)?`)
+	reKatSize  = regexp.MustCompile(`<td class="nobr center">\s*([^<]+?)\s*</td>`)
+	reKatSeed  = regexp.MustCompile(`<td class="green center">\s*(\d+)\s*</td>`)
+	reKatLeech = regexp.MustCompile(`<td class="red lasttd center">\s*(\d+)\s*</td>`)
+	reKatMag   = regexp.MustCompile(`magnet:\?xt=urn:btih:([0-9A-Za-z]{32,40})`)
+)
+
+type katRow struct {
+	r    Result
+	path string
+}
+
+func parseKat(page string) []katRow {
+	var out []katRow
+	for _, row := range reKatRow.FindAllString(page, -1) {
+		lm := reKatLink.FindStringSubmatch(row)
+		if lm == nil {
+			continue
+		}
+		title := strings.TrimSpace(html.UnescapeString(reTags.ReplaceAllString(lm[2], "")))
+		r := Result{Title: title, Source: "Kickass"}
+		if c := reKatCat.FindStringSubmatch(row); c != nil {
+			r.Category = c[2]
+			if c[3] != "" {
+				r.Category += " · " + c[3]
+			}
+			r.Adult = c[1] == "xxx"
+		}
+		if s := reKatSize.FindStringSubmatch(row); s != nil {
+			r.Size = sizeOf(s[1])
+		}
+		if s := reKatSeed.FindStringSubmatch(row); s != nil {
+			r.Seeds = atoi(s[1])
+		}
+		if s := reKatLeech.FindStringSubmatch(row); s != nil {
+			r.Leech = atoi(s[1])
+		}
+		out = append(out, katRow{r, lm[1]})
+	}
+	return out
+}
+
+const katBase = "https://kickasstorrents.to"
+
+func searchKat(ctx context.Context, o SearchOpts) ([]Result, error) {
+	page, err := getPage(ctx, katBase+"/usearch/"+url.PathEscape(o.Query)+"/")
+	if err != nil {
+		return nil, err
+	}
+	rows := parseKat(page)
+	keep := rows[:0]
+	for _, k := range rows {
+		if (o.Unsafe || !k.r.Adult) && k.r.Seeds > 0 {
+			keep = append(keep, k)
+		}
+	}
+	rows = keep
+	sort.Slice(rows, func(i, j int) bool { return rows[i].r.Seeds > rows[j].r.Seeds })
+	rows = rows[:min(len(rows), 16)]
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for i := range rows {
+		wg.Add(1)
+		go func(k *katRow) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			p, err := getPage(ctx, katBase+k.path)
+			if err != nil {
+				return
+			}
+			if m := reKatMag.FindStringSubmatch(p); m != nil {
+				if h := hashFromMagnet("magnet:?xt=urn:btih:" + m[1]); h != "" {
+					k.r.Hash, k.r.Magnet = h, magnetFor(h, k.r.Title)
+				}
+			}
+		}(&rows[i])
+	}
+	wg.Wait()
+	var out []Result
+	for _, k := range rows {
+		if k.r.Hash != "" {
+			out = append(out, k.r)
+		}
+	}
+	return filterType(out, o.Type), nil
 }
