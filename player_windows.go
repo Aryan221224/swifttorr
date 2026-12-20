@@ -500,7 +500,7 @@ func (p *uiPlayer) open(j playJob) error {
 		p.reportPos()
 		p.stopCurrent()
 	}
-	vp, err := p.lib.newPlayer(j.url, p.video)
+	vp, err := p.lib.newPlayer(j.url, p.video, j.opts...)
 	if err != nil {
 		return err
 	}
@@ -519,8 +519,12 @@ func (p *uiPlayer) open(j playJob) error {
 		p.pk.stop()
 	}
 	hw := p.hwnd
-	p.pk = newPeeker(p.lib, j.url, j.title, func() { pPostMsg.Call(hw, wmPeekReady, 0, 0) })
-	pSetText.Call(p.hwnd, uintptr(unsafe.Pointer(utf16p(j.title+" — SwiftTorr"))))
+	p.pk = newPeeker(p.lib, j.url, j.title, j.opts, func() { pPostMsg.Call(hw, wmPeekReady, 0, 0) })
+	wt := j.title + " — SwiftTorr"
+	if privateMode.Load() {
+		wt = "SwiftTorr" // nothing about what is playing in the title bar or taskbar
+	}
+	pSetText.Call(p.hwnd, uintptr(unsafe.Pointer(utf16p(wt))))
 	p.refresh()
 	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -81,7 +82,7 @@ func loadLibVLC() (*libvlc, error) {
 		"libvlc_track_description_list_release",
 		"libvlc_video_set_mouse_input", "libvlc_video_set_key_input",
 		"libvlc_event_attach", "libvlc_event_detach",
-		"libvlc_video_set_callbacks", "libvlc_video_set_format_callbacks",
+		"libvlc_video_set_callbacks", "libvlc_video_set_format_callbacks", "libvlc_media_add_option_flag",
 	} {
 		p, err := dll.FindProc(n)
 		if err != nil {
@@ -121,7 +122,7 @@ type vlcPlayer struct {
 }
 
 // newPlayer creates a player for url that draws into the window hwnd. It does not start playing.
-func (l *libvlc) newPlayer(url string, hwnd uintptr) (*vlcPlayer, error) {
+func (l *libvlc) newPlayer(url string, hwnd uintptr, extra ...string) (*vlcPlayer, error) {
 	u, err := syscall.BytePtrFromString(url)
 	if err != nil {
 		return nil, err
@@ -134,11 +135,17 @@ func (l *libvlc) newPlayer(url string, hwnd uintptr) (*vlcPlayer, error) {
 	// SwiftTorr keeps the real buffer (the torrent read-ahead on disk), so VLC's own network
 	// cache only has to cover the hop from 127.0.0.1: a short one starts and seeks faster. A big
 	// prefetch buffer with large reads keeps up with 100+ Mbit/s 4K remuxes.
-	for _, o := range []string{":network-caching=2000", ":http-reconnect", ":avcodec-hw=any",
-		":prefetch-buffer-size=131072", ":prefetch-read-size=1048576"} {
+	opts := []string{":network-caching=2000", ":http-reconnect", ":avcodec-hw=any",
+		":prefetch-buffer-size=131072", ":prefetch-read-size=1048576"}
+	if !strings.HasPrefix(url, "http://127.0.0.1:") {
+		// a web video comes straight from the site: a bigger network cache rides out its hiccups
+		opts[0] = ":network-caching=5000"
+	}
+	for _, o := range opts {
 		b, _ := syscall.BytePtrFromString(o)
 		l.call("libvlc_media_add_option", m, uintptr(unsafe.Pointer(b)))
 	}
+	l.addTrusted(m, extra)
 	mp := l.call("libvlc_media_player_new_from_media", m)
 	if mp == 0 {
 		return nil, errors.New("can't create the player")
@@ -268,4 +275,14 @@ func cString(a uintptr) string {
 		b = append(b, c)
 	}
 	return string(b)
+}
+
+// addTrusted adds media options libvlc 3 would otherwise ignore as "unsafe" when set per media
+// (:http-user-agent and friends): a web video's server needs the site's headers.
+func (l *libvlc) addTrusted(m uintptr, opts []string) {
+	const trusted = 0x2 // libvlc_media_option_trusted
+	for _, o := range opts {
+		b, _ := syscall.BytePtrFromString(o)
+		l.call("libvlc_media_add_option_flag", m, uintptr(unsafe.Pointer(b)), trusted)
+	}
 }

@@ -159,7 +159,7 @@ type thumb struct {
 }
 
 // grabFrame decodes the frame of url at ms into a thumb, using slot id (1 or 2).
-func grabFrame(ctx context.Context, l *libvlc, id int, url string, ms int64, timeout time.Duration) (*thumb, error) {
+func grabFrame(ctx context.Context, l *libvlc, id int, url string, extra []string, ms int64, timeout time.Duration) (*thumb, error) {
 	vmemOnce.Do(func() {
 		for _, n := range []string{"libvlc_video_set_callbacks", "libvlc_video_set_format_callbacks", "libvlc_media_player_release"} {
 			if _, ok := l.procs[n]; !ok {
@@ -194,6 +194,7 @@ func grabFrame(ctx context.Context, l *libvlc, id int, url string, ms int64, tim
 	}
 	// keyframe only (fast seek), no audio or subtitles, software decode (a single frame: a GPU
 	// surface would only have to be copied back), small network cache
+	l.addTrusted(m, extra)
 	for _, o := range []string{":no-audio", ":no-spu", ":no-sub-autodetect-file", ":input-fast-seek",
 		":avcodec-hw=none", ":avcodec-threads=0", ":network-caching=800", ":http-reconnect",
 		fmt.Sprintf(":start-time=%.3f", float64(ms)/1000)} {
@@ -273,8 +274,10 @@ func toneMap(t *thumb) {
 
 type peeker struct {
 	l      *libvlc
-	url    string // the player's stream URL
-	dir    string // disk cache for this video ("" = memory only)
+	url    string   // the player's stream URL
+	opts   []string // libvlc options it needs (a web video's headers)
+	web    bool     // a web video (straight from the site), not a torrent stream
+	dir    string   // disk cache for this video ("" = memory only)
 	hdr    bool
 	notify func() // something new to show (called on a worker goroutine)
 
@@ -294,9 +297,9 @@ type peeker struct {
 
 var reStreamKey = regexp.MustCompile(`/stream/([0-9a-fA-F]{40})/([^/?]+)`)
 
-func newPeeker(l *libvlc, url, title string, notify func()) *peeker {
+func newPeeker(l *libvlc, url, title string, opts []string, notify func()) *peeker {
 	ctx, cancel := context.WithCancel(context.Background())
-	pk := &peeker{l: l, url: url, hdr: hdrTitleRe.MatchString(title), notify: notify, ctx: ctx, cancel: cancel,
+	pk := &peeker{l: l, url: url, opts: opts, web: !strings.HasPrefix(url, "http://127.0.0.1:"), hdr: hdrTitleRe.MatchString(title), notify: notify, ctx: ctx, cancel: cancel,
 		frames: map[int64]*thumb{}, pending: -1, wake: make(chan struct{}, 1)}
 	pk.want.Store(-1)
 	if m := reStreamKey.FindStringSubmatch(url); m != nil && peekCacheDir != "" {
@@ -311,6 +314,9 @@ func newPeeker(l *libvlc, url, title string, notify func()) *peeker {
 func (pk *peeker) stop() { pk.cancel() }
 
 func (pk *peeker) peekURL(mode int) string {
+	if pk.web {
+		return pk.url // straight from the site
+	}
 	sep := "?"
 	if strings.Contains(pk.url, "?") {
 		sep = "&"
@@ -391,7 +397,7 @@ func (pk *peeker) grab(id int, ms int64, timeout time.Duration) bool {
 		mode = 2
 	}
 	t0 := time.Now()
-	t, err := grabFrame(pk.ctx, pk.l, id, pk.peekURL(mode), ms, timeout)
+	t, err := grabFrame(pk.ctx, pk.l, id, pk.peekURL(mode), pk.opts, ms, timeout)
 	if pk.ctx.Err() != nil {
 		return false
 	}
@@ -454,7 +460,11 @@ func (pk *peeker) boardLoop() {
 	if !sleep(8 * time.Second) { // let playback start first
 		return
 	}
-	for n := 8; n <= boardMaxShots; n *= 2 {
+	most := boardMaxShots
+	if pk.web {
+		most = 32 // each frame is fetched from the site: a lighter storyboard
+	}
+	for n := 8; n <= most; n *= 2 {
 		for i := 0; i < n; i++ {
 			for {
 				l := pk.length.Load()
@@ -484,6 +494,9 @@ func (pk *peeker) boardLoop() {
 // ---- disk cache ----
 
 func (pk *peeker) saveDisk(ms int64, t *thumb) {
+	if privateMode.Load() {
+		return // private: preview frames stay in memory only
+	}
 	if err := os.MkdirAll(pk.dir, 0o755); err != nil {
 		return
 	}

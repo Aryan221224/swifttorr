@@ -128,8 +128,9 @@ func TestIsVideo(t *testing.T) {
 
 // Safe search on hides what the indexes file as adult (and counts it); off shows everything.
 func TestSafeSearch(t *testing.T) {
-	saved := coreProviders
-	defer func() { coreProviders = saved }()
+	saved, savedWeb := coreProviders, webProvidersFn
+	defer func() { coreProviders, webProvidersFn = saved, savedWeb }()
+	webProvidersFn = func() []provider { return nil }
 	coreProviders = []provider{{"apibay", func(_ context.Context, o SearchOpts) ([]Result, error) {
 		return []Result{
 			{Title: "Film 2024 1080p", Hash: "A1", Seeds: 9, Source: tpbName, Category: "Video"},

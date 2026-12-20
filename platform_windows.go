@@ -75,6 +75,35 @@ func openURLApp(url string) {
 	_ = c.Start()
 }
 
+// bravePath finds Brave (system-wide or per-user install).
+func bravePath() string {
+	rel := filepath.Join("BraveSoftware", "Brave-Browser", "Application", "brave.exe")
+	for _, base := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), os.Getenv("LOCALAPPDATA")} {
+		if base != "" {
+			if p := filepath.Join(base, rel); fileExists(p) {
+				return p
+			}
+		}
+	}
+	if p, err := exec.LookPath("brave.exe"); err == nil {
+		return p
+	}
+	return ""
+}
+
+// openPrivate opens a web video's page in a Brave private window (nothing kept in history or
+// cookies), or in the default browser when Brave isn't installed.
+func openPrivate(url string) {
+	if b := bravePath(); b != "" {
+		if exec.Command(b, "--incognito", url).Start() == nil {
+			return
+		}
+	}
+	c := exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", url)
+	hideCmd(c)
+	_ = c.Start()
+}
+
 func pickFolder(start string) string {
 	ps := `Add-Type -AssemblyName System.Windows.Forms; $f=New-Object System.Windows.Forms.FolderBrowserDialog; ` +
 		`$f.SelectedPath='` + strings.ReplaceAll(start, "'", "''") + `'; $f.ShowNewFolderButton=$true; ` +

@@ -23,14 +23,23 @@ import (
 
 const browserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36"
 
-func getPage(ctx context.Context, u string) (string, error) {
+func getPage(ctx context.Context, u string) (string, error) { return getPageWith(ctx, searchClient, u) }
+
+func getPageWith(ctx context.Context, cl *http.Client, u string) (string, error) {
+	return getPageWithHeaders(ctx, cl, u, nil)
+}
+
+func getPageWithHeaders(ctx context.Context, cl *http.Client, u string, hdr map[string]string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("User-Agent", browserUA)
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-	resp, err := searchClient.Do(req)
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	resp, err := cl.Do(req)
 	if err != nil {
 		return "", err
 	}

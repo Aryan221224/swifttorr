@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/anacrolix/torrent"
 	"io"
@@ -70,6 +72,8 @@ func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(v)
 }
+
+var errAdultOff = errors.New("adult content is off: turn it on in Settings")
 
 func fail(w http.ResponseWriter, err error, code int) {
 	w.Header().Set("Content-Type", "application/json")
@@ -224,11 +228,25 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		unsafe := s.m.safeSearchOff()
-		res, errs, hidden := SearchCount(SearchOpts{Query: q, Type: r.URL.Query().Get("type"), More: r.URL.Query().Get("more") == "1", Unsafe: unsafe})
+		res, errs, hidden := SearchCount(SearchOpts{Query: q, Type: r.URL.Query().Get("type"), More: r.URL.Query().Get("more") == "1", Unsafe: unsafe, Web: r.URL.Query().Get("web")})
 		if res == nil {
 			res = []Result{}
 		}
-		writeJSON(w, map[string]any{"results": res, "errors": errs, "hidden": hidden, "safeSearch": !unsafe})
+		writeJSON(w, map[string]any{"results": res, "errors": errs, "hidden": hidden, "safeSearch": !unsafe, "adult": s.m.adultOn()})
+	}))
+	mux.HandleFunc("POST /api/adult", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		on := r.URL.Query().Get("on") == "1"
+		s.m.SetAdult(on)
+		writeJSON(w, map[string]bool{"ok": true, "adult": on})
+	}))
+	mux.HandleFunc("POST /api/private", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		on := r.URL.Query().Get("on") == "1"
+		s.m.SetPrivate(on)
+		writeJSON(w, map[string]bool{"ok": true, "private": on})
+	}))
+	mux.HandleFunc("POST /api/history/clear", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		s.m.ClearHistory()
+		writeJSON(w, map[string]bool{"ok": true})
 	}))
 	mux.HandleFunc("POST /api/safe-search", s.guard(func(w http.ResponseWriter, r *http.Request) {
 		on := r.URL.Query().Get("on") != "0"
@@ -416,6 +434,146 @@ func (s *Server) Handler() http.Handler {
 	}))
 	mux.HandleFunc("POST /api/library/remove", s.guard(func(w http.ResponseWriter, r *http.Request) {
 		s.m.RemoveFromLibrary(r.URL.Query().Get("id"), r.URL.Query().Get("progress") == "1")
+		writeJSON(w, map[string]bool{"ok": true})
+	}))
+	// ---- web videos (yt-dlp) ----
+	mux.HandleFunc("POST /api/web/play", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		page := q.Get("page")
+		if !strings.HasPrefix(page, "https://") {
+			fail(w, errors.New("bad video page"), 400)
+			return
+		}
+		if !s.m.adultOn() {
+			fail(w, errAdultOff, 403)
+			return
+		}
+		ytSelfUpdate()
+		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		defer cancel()
+		st, err := resolveWeb(ctx, page)
+		if err != nil {
+			fail(w, err, 502)
+			return
+		}
+		quality := q.Get("quality")
+		if quality == "" {
+			quality = s.m.webQuality()
+		}
+		st = st.pick(quality)
+		title := q.Get("title")
+		if title == "" {
+			title = st.Title
+		}
+		job := playJob{url: st.URL, title: title, opts: st.vlcOptions()}
+		if !isHLS(st.URL) { // progressive file: relay it (site cookies, redirects, seeking)
+			job = playJob{url: fmt.Sprintf("http://127.0.0.1:%d%s?t=%s", s.port, relayFor(st), s.token), title: title}
+		}
+		if err := playEmbedded(job); err != nil {
+			fail(w, err, 500)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "height": st.Height})
+	}))
+	// what Play would open for a page (diagnostics: the stream URL and the headers it needs)
+	mux.HandleFunc("GET /api/web/resolve", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		page := r.URL.Query().Get("page")
+		if !strings.HasPrefix(page, "https://") {
+			fail(w, errors.New("bad video page"), 400)
+			return
+		}
+		if !s.m.adultOn() {
+			fail(w, errAdultOff, 403)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		defer cancel()
+		st, err := resolveWeb(ctx, page)
+		if err != nil {
+			fail(w, err, 502)
+			return
+		}
+		quality := r.URL.Query().Get("quality")
+		if quality == "" {
+			quality = s.m.webQuality()
+		}
+		all := st.Quals
+		st = st.pick(quality)
+		play := st.URL
+		if !isHLS(st.URL) {
+			play = fmt.Sprintf("http://127.0.0.1:%d%s?t=%s", s.port, relayFor(st), s.token)
+		}
+		writeJSON(w, map[string]any{"url": st.URL, "play": play, "height": st.Height, "headers": st.Headers, "cookies": st.Cookies != "", "qualities": all})
+	}))
+	// the qualities a web video offers (for "Play in quality")
+	mux.HandleFunc("GET /api/web/qualities", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		page := r.URL.Query().Get("page")
+		if !strings.HasPrefix(page, "https://") {
+			fail(w, errors.New("bad video page"), 400)
+			return
+		}
+		if !s.m.adultOn() {
+			fail(w, errAdultOff, 403)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		defer cancel()
+		st, err := resolveWeb(ctx, page)
+		if err != nil {
+			fail(w, err, 502)
+			return
+		}
+		qs := st.Quals
+		if qs == nil {
+			qs = []webQuality{}
+		}
+		writeJSON(w, map[string]any{"qualities": qs, "default": s.m.webQuality()})
+	}))
+	mux.HandleFunc("GET /webrelay/{key}", s.guard(serveRelay))
+	mux.HandleFunc("HEAD /webrelay/{key}", s.guard(serveRelay))
+	mux.HandleFunc("POST /api/web/download", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		page := q.Get("page")
+		if !strings.HasPrefix(page, "https://") {
+			fail(w, errors.New("bad video page"), 400)
+			return
+		}
+		if !s.m.adultOn() {
+			fail(w, errAdultOff, 403)
+			return
+		}
+		ytSelfUpdate()
+		quality := q.Get("quality")
+		if quality == "" {
+			quality = s.m.webQuality()
+		}
+		d, err := StartWebDownload(s.m.DownloadDir(), page, q.Get("title"), q.Get("source"), quality)
+		if err != nil {
+			fail(w, err, 500)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "id": d.ID})
+	}))
+	mux.HandleFunc("GET /api/web/downloads", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"downloads": WebDownloads()})
+	}))
+	mux.HandleFunc("POST /api/web/downloads/action", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("action") == "open" {
+			for _, d := range WebDownloads() {
+				if d.ID == q.Get("id") && d.Path != "" {
+					_ = openPath(d.Path, true)
+				}
+			}
+		} else {
+			WebDownloadAction(q.Get("id"), q.Get("action"))
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("POST /api/web/open", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		if page := r.URL.Query().Get("page"); strings.HasPrefix(page, "https://") {
+			openPrivate(page) // Brave private window
+		}
 		writeJSON(w, map[string]bool{"ok": true})
 	}))
 	// stream a file while it is downloading (browser <video>, VLC, mpv, Kodi...)

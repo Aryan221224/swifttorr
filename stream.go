@@ -310,6 +310,7 @@ type streamHealth func(frac float64) (rate float64, ahead, flen int64, done bool
 // where to start (resume), and a callback that records how far it was watched.
 type playJob struct {
 	url, title string
+	opts       []string // extra libvlc media options (a web video's HTTP headers)
 	health     streamHealth
 	startMs    int64
 	onPos      func(posMs, lenMs int64)

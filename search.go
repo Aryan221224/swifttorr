@@ -33,6 +33,13 @@ type Result struct {
 	Category   string `json:"category,omitempty"`
 	Video      bool   `json:"video,omitempty"` // playable video: the UI offers Stream / VLC for these
 	Adult      bool   `json:"adult,omitempty"` // filed under an adult category by its index
+	// web videos (no torrent): the site's video page and what its listing shows
+	Page     string `json:"page,omitempty"`
+	Thumb    string `json:"thumb,omitempty"`
+	Duration int    `json:"duration,omitempty"` // seconds
+	Views    int64  `json:"views,omitempty"`
+	Quality  string `json:"quality,omitempty"`
+	Short    bool   `json:"short,omitempty"` // a shorter copy or clip; the full cut is listed first
 }
 
 // SearchOpts: Type is "" (any) or one of audio, video, ebook, software.
@@ -44,6 +51,9 @@ type SearchOpts struct {
 	// Unsafe turns Safe search off: nothing is filtered, adult results included. With Safe
 	// search on (the default), results the indexes file under adult categories are hidden.
 	Unsafe bool
+	// Web: "" searches everything; "none" leaves the web video sites out, "only" searches just
+	// them (the UI asks for both halves at once and shows the faster one first).
+	Web string
 }
 
 const tpbName = "The Pirate Bay"
@@ -168,11 +178,21 @@ func Search(o SearchOpts) ([]Result, map[string]string) {
 func SearchCount(o SearchOpts) ([]Result, map[string]string, int) {
 	o.Query = strings.TrimSpace(o.Query)
 	o.Type = normType(o.Type)
-	ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
+	wait := 14 * time.Second
+	if o.Unsafe {
+		wait = 18 * time.Second // some video sites are slow to answer
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
-	ps := append([]provider{}, coreProviders...)
-	if o.More {
-		ps = append(ps, extraProviders...)
+	var ps []provider
+	if o.Web != "only" {
+		ps = append(ps, coreProviders...)
+		if o.More {
+			ps = append(ps, extraProviders...)
+		}
+	}
+	if o.Unsafe && (o.Type == "" || o.Type == "video") && o.Web != "none" {
+		ps = append(ps, webProvidersFn()...)
 	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -196,7 +216,8 @@ func SearchCount(o SearchOpts) ([]Result, map[string]string, int) {
 			}
 			for _, x := range r {
 				x.Title = tidy(x.Title)
-				if matchesAll(x.Title, qw) {
+				// web video sites match tags and descriptions too: trust their search
+				if x.Page != "" || matchesAll(x.Title, qw) {
 					all = append(all, x)
 				}
 			}
@@ -234,10 +255,20 @@ func SearchCount(o SearchOpts) ([]Result, map[string]string, int) {
 	for i := range out {
 		out[i].Video = isVideo(out[i], o.Type)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Seeds > out[j].Seeds })
+	// torrents by seeds, then the web videos, full cuts first
+	var tor, web []Result
+	for _, x := range out {
+		if x.Page != "" {
+			web = append(web, x)
+		} else {
+			tor = append(tor, x)
+		}
+	}
+	sort.SliceStable(tor, func(i, j int) bool { return tor[i].Seeds > tor[j].Seeds })
+	out = append(tor, rankWeb(web)...)
 	// one of the two Pirate Bay routes failing is normal (apibay is often blocked): only report
 	// them when neither answered
-	if coreOK {
+	if coreOK || o.Web == "only" {
 		delete(errs, "apibay")
 		delete(errs, "knaben")
 	}

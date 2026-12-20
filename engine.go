@@ -39,6 +39,15 @@ type Settings struct {
 	// NoSafeSearch turns Safe search off (search shows everything, adult results included).
 	// Safe search is on by default, like TorrDroid.
 	NoSafeSearch bool `json:"noSafeSearch"`
+	// Adult: the master switch for adult content. Off (the default): no adult source is searched
+	// (adult torrent sections and indexes, web video sites) and no adult result is shown, whatever
+	// Safe search says. On: Safe search decides.
+	Adult bool `json:"adult"`
+	// WebQuality: the quality web videos play and download in: "auto" (default: adaptive, follows
+	// the connection) or a height ("2160", "1080", "720", "480", "360"; that size or the nearest below)
+	WebQuality string `json:"webQuality"`
+	// Private: nothing about what is searched or watched is kept (see private.go).
+	Private bool `json:"private"`
 }
 
 const defaultStreamCacheMB = 2048
@@ -178,10 +187,12 @@ func NewManager(cfgDir string, testing bool) (*Manager, error) {
 		if json.Unmarshal(b, &p) == nil {
 			s := defaultSettings()
 			if p.Settings.DownloadDir != "" {
+				migrateAdult(b, &p.Settings)
 				m.set = p.Settings
 			} else {
 				m.set = s
 			}
+			privateMode.Store(m.set.Private)
 			if m.set.MaxActive <= 0 {
 				m.set.MaxActive = 4
 			}
@@ -634,10 +645,57 @@ func (m *Manager) SetSafeSearch(on bool) {
 	m.saveLocked()
 }
 
+func (m *Manager) SetPrivate(on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.set.Private = on
+	privateMode.Store(on)
+	m.saveLocked()
+}
+
+// SetAdult turns adult content on or off (the master switch over Safe search).
+func (m *Manager) SetAdult(on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.set.Adult = on
+	m.saveLocked()
+}
+
+func (m *Manager) webQuality() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.set.WebQuality == "" {
+		return "auto"
+	}
+	return m.set.WebQuality
+}
+
+func (m *Manager) adultOn() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.set.Adult
+}
+
+// safeSearchOff: adult sources are searched and adult results shown only with Adult content on
+// and Safe search off.
 func (m *Manager) safeSearchOff() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.set.NoSafeSearch
+	return m.set.Adult && m.set.NoSafeSearch
+}
+
+// migrateAdult: state saved before the Adult content switch existed keeps what it showed then
+// (Safe search off meant adult results were shown).
+func migrateAdult(state []byte, s *Settings) {
+	var raw struct {
+		Settings map[string]json.RawMessage `json:"settings"`
+	}
+	if json.Unmarshal(state, &raw) != nil {
+		return
+	}
+	if _, ok := raw.Settings["adult"]; !ok {
+		s.Adult = s.NoSafeSearch
+	}
 }
 
 func (m *Manager) UpdateSettings(s Settings) error {
@@ -662,7 +720,13 @@ func (m *Manager) UpdateSettings(s Settings) error {
 		s.StreamCacheMB = m.set.StreamCacheMB
 	}
 	s.StreamCacheMB = min(max(s.StreamCacheMB, 512), 65536)
+	switch s.WebQuality {
+	case "auto", "2160", "1080", "720", "480", "360":
+	default:
+		s.WebQuality = "auto"
+	}
 	m.set = s
+	privateMode.Store(s.Private)
 	m.dl.SetLimit(kbToLimit(s.DownKBps))
 	m.dl.SetBurst(burstFor(s.DownKBps))
 	m.ul.SetLimit(kbToLimit(s.UpKBps))
@@ -1032,7 +1096,11 @@ func (m *Manager) tick() {
 			if it.streamTil.After(last) {
 				last = it.streamTil
 			}
-			if time.Since(last) > streamIdleGrace {
+			grace := streamIdleGrace
+			if m.set.Private {
+				grace = 15 * time.Second // private: the stream and its cache go as soon as the player closes
+			}
+			if time.Since(last) > grace {
 				expired = append(expired, it.Hash)
 			}
 		}

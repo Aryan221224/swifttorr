@@ -140,7 +140,7 @@ func (m *Manager) ResumeAt(hash string) int64 {
 // RecordPlayback stores how far a title was watched. Titles played from search that aren't in
 // the library are kept as Continue watching history (the most recent few).
 func (m *Manager) RecordPlayback(hash string, posMs, lenMs int64) {
-	if hash == "" || lenMs <= 0 {
+	if hash == "" || lenMs <= 0 || privateMode.Load() {
 		return
 	}
 	m.mu.Lock()
