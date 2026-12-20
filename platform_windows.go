@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,6 +74,29 @@ func openURLApp(url string) {
 	c := exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", url)
 	hideCmd(c)
 	_ = c.Start()
+}
+
+// recyclePath moves a file or folder to the Recycle Bin (never deletes it outright: Windows
+// asks first if it is too big for the bin). The path goes in through the environment, not the
+// command line, so no name can be read as a command.
+func recyclePath(p string) error {
+	ps := `Add-Type -AssemblyName Microsoft.VisualBasic; $p=$env:SWT_RECYCLE; ` +
+		`if(Test-Path -LiteralPath $p -PathType Container){[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p,'OnlyErrorDialogs','SendToRecycleBin')}` +
+		`else{[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p,'OnlyErrorDialogs','SendToRecycleBin')}`
+	c := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
+	c.Env = append(os.Environ(), "SWT_RECYCLE="+filepath.Clean(p))
+	hideCmd(c)
+	if out, err := c.CombinedOutput(); err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return errors.New("couldn't move it to the Recycle Bin: " + firstLine(msg))
+	}
+	if _, err := os.Lstat(p); err == nil {
+		return errors.New("it is still there (cancelled, or in use by another program)")
+	}
+	return nil
 }
 
 // bravePath finds Brave (system-wide or per-user install).

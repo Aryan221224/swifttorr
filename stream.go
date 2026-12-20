@@ -314,4 +314,9 @@ type playJob struct {
 	health     streamHealth
 	startMs    int64
 	onPos      func(posMs, lenMs int64)
+	// a web video's qualities: the player's Quality menu lists them and switchQual gives the job
+	// that plays quality i (the player resumes it at the same position)
+	quals      []string
+	qualCur    int
+	switchQual func(i int) (playJob, error)
 }

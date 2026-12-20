@@ -75,6 +75,56 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 var errAdultOff = errors.New("adult content is off: turn it on in Settings")
 
+// webJob is the player job for web video full in quality ("auto" or a height). Progressive files
+// go through the relay (site cookies, redirects, seeking); HLS plays directly. With more than one
+// quality on offer, the player's Quality menu lists them and switches with the same job builder.
+func (s *Server) webJob(full *webStream, quality, title string) (playJob, int) {
+	st := full.pick(quality)
+	job := playJob{url: st.URL, title: title, opts: st.vlcOptions()}
+	if !isHLS(st.URL) {
+		job = playJob{url: fmt.Sprintf("http://127.0.0.1:%d%s?t=%s", s.port, relayFor(st), s.token), title: title}
+	}
+	if len(full.Quals) > 1 {
+		job.quals = make([]string, len(full.Quals))
+		for i, q := range full.Quals {
+			job.quals[i] = q.Label
+			if q.URL == st.URL {
+				job.qualCur = i
+			}
+		}
+		job.switchQual = func(i int) (playJob, error) {
+			if i < 0 || i >= len(full.Quals) {
+				return playJob{}, errors.New("no such quality")
+			}
+			v := "auto"
+			if !full.Quals[i].Auto {
+				v = strconv.Itoa(full.Quals[i].Height)
+			}
+			j, _ := s.webJob(full, v, title)
+			return j, nil
+		}
+	}
+	return job, st.Height
+}
+
+// folderBusy: the download folder's items a torrent is using (its top-level file or folder),
+// and whether a web download is running (its partial file is in use).
+func (s *Server) folderBusy() (map[string]bool, bool) {
+	busy := map[string]bool{}
+	for _, t := range s.m.State().Torrents {
+		if !t.StreamOnly && t.Name != "" {
+			busy[t.Name] = true
+		}
+	}
+	web := false
+	for _, d := range WebDownloads() {
+		if d.State == "downloading" {
+			web = true
+		}
+	}
+	return busy, web
+}
+
 func fail(w http.ResponseWriter, err error, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
@@ -460,20 +510,16 @@ func (s *Server) Handler() http.Handler {
 		if quality == "" {
 			quality = s.m.webQuality()
 		}
-		st = st.pick(quality)
 		title := q.Get("title")
 		if title == "" {
 			title = st.Title
 		}
-		job := playJob{url: st.URL, title: title, opts: st.vlcOptions()}
-		if !isHLS(st.URL) { // progressive file: relay it (site cookies, redirects, seeking)
-			job = playJob{url: fmt.Sprintf("http://127.0.0.1:%d%s?t=%s", s.port, relayFor(st), s.token), title: title}
-		}
+		job, height := s.webJob(st, quality, title)
 		if err := playEmbedded(job); err != nil {
 			fail(w, err, 500)
 			return
 		}
-		writeJSON(w, map[string]any{"ok": true, "height": st.Height})
+		writeJSON(w, map[string]any{"ok": true, "height": height})
 	}))
 	// what Play would open for a page (diagnostics: the stream URL and the headers it needs)
 	mux.HandleFunc("GET /api/web/resolve", s.guard(func(w http.ResponseWriter, r *http.Request) {
@@ -504,6 +550,68 @@ func (s *Server) Handler() http.Handler {
 			play = fmt.Sprintf("http://127.0.0.1:%d%s?t=%s", s.port, relayFor(st), s.token)
 		}
 		writeJSON(w, map[string]any{"url": st.URL, "play": play, "height": st.Height, "headers": st.Headers, "cookies": st.Cookies != "", "qualities": all})
+	}))
+	// ---- the download folder: what is in it, and Play / Open / Show / Rename / Recycle ----
+	mux.HandleFunc("GET /api/folder", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		dir := s.m.DownloadDir()
+		busy, webBusy := s.folderBusy()
+		es, err := listFolder(dir, busy, webBusy)
+		if err != nil {
+			es = []FolderEntry{}
+		}
+		writeJSON(w, map[string]any{"dir": dir, "free": freeDisk(dir), "entries": es})
+	}))
+	mux.HandleFunc("POST /api/folder/action", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		dir := s.m.DownloadDir()
+		if q.Get("action") == "explore" { // the folder itself
+			_ = os.MkdirAll(dir, 0o755)
+			if err := openPath(dir, false); err != nil {
+				fail(w, err, 500)
+				return
+			}
+			writeJSON(w, map[string]bool{"ok": true})
+			return
+		}
+		name := q.Get("name")
+		p, err := folderChild(dir, name)
+		if err != nil {
+			fail(w, err, 400)
+			return
+		}
+		busy, webBusy := s.folderBusy()
+		inUse := busy[name] || (webBusy && partialExt[strings.ToLower(filepath.Ext(name))])
+		switch q.Get("action") {
+		case "open":
+			err = openPath(p, false)
+		case "reveal":
+			err = openPath(p, true)
+		case "play":
+			var v string
+			if v, err = bestVideo(p); err == nil {
+				title := strings.TrimSuffix(filepath.Base(v), filepath.Ext(v))
+				err = playEmbedded(playJob{url: fileURL(v), title: title})
+			}
+		case "rename":
+			if inUse {
+				err = errors.New("in use by a download: pause or remove it first")
+			} else {
+				err = renameInFolder(dir, name, q.Get("to"))
+			}
+		case "recycle":
+			if inUse {
+				err = errors.New("in use by a download: pause or remove it first")
+			} else {
+				err = recyclePath(p)
+			}
+		default:
+			err = errors.New("unknown action")
+		}
+		if err != nil {
+			fail(w, err, 400)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
 	}))
 	// the qualities a web video offers (for "Play in quality")
 	mux.HandleFunc("GET /api/web/qualities", s.guard(func(w http.ResponseWriter, r *http.Request) {

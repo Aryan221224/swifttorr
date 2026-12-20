@@ -21,6 +21,7 @@ func openPrivate(url string) {
 	}
 }
 func openPath(p string, reveal bool) error { return exec.Command("xdg-open", p).Start() }
+func recyclePath(p string) error           { return exec.Command("gio", "trash", p).Run() }
 
 func freeDisk(dir string) int64 {
 	var s syscall.Statfs_t

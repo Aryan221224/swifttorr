@@ -185,6 +185,18 @@ body.private #pvbar{display:block}
 .wthumb .wdur{position:absolute;right:4px;bottom:4px;font-size:10.5px;font-weight:700;padding:1px 5px;border-radius:5px;background:#000a;color:#fff;letter-spacing:.02em}
 .wthumb .wq{position:absolute;left:4px;top:4px;font-size:9.5px;font-weight:800;padding:1px 4px;border-radius:4px;background:#0a84ffd9;color:#fff}
 #wdl{display:flex;flex-direction:column;gap:6px;padding:10px 12px 0}
+#dlf{padding:10px 12px 0}
+.dlfh{display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:6px}
+.dlfh .mini{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:40%}
+.dlfh button{padding:4px 10px;font-size:12px}
+#dlfList{display:flex;flex-direction:column;gap:4px;max-height:38vh;overflow:auto}
+#dlf.closed #dlfList{display:none}
+.frow{display:flex;align-items:center;gap:10px;padding:6px 10px;border-radius:10px;background:color-mix(in srgb,var(--card) 80%,transparent);border:.5px solid var(--edge);font-size:12.5px}
+.frow .fi{width:18px;text-align:center}
+.frow .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.frow .sz{width:120px;color:var(--mute);font-size:11.5px;text-align:right}
+.frow .dt{width:130px;color:var(--mute);font-size:11.5px;text-align:right}
+.frow button{padding:3px 9px;font-size:12px}
 #wdl:empty{display:none}
 .wdrow{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;background:color-mix(in srgb,var(--card) 80%,transparent);border:.5px solid var(--edge);font-size:12.5px}
 .wdrow .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -256,6 +268,7 @@ body.private #pvbar{display:block}
   <div id="content">
     <div class="view" id="v-list">
       <div id="tbl">
+        <div id="dlf"><div class="dlfh"><b>Download folder</b><span class="mini" id="dlfPath"></span><span style="flex:1"></span><button id="dlfOpen" title="Open the download folder in File Explorer">Open in Explorer</button><button id="dlfRef" title="Refresh">Refresh</button><button id="dlfTog"></button></div><div id="dlfList"></div></div>
         <div id="wdl"></div>
         <table id="t"><colgroup><col><col style="width:82px"><col style="width:190px"><col style="width:108px"><col style="width:92px"><col style="width:92px"><col style="width:74px"><col style="width:76px"></colgroup>
         <thead><tr>
@@ -398,7 +411,7 @@ $$("#side .nav").forEach(n=>n.onclick=()=>{
   if(n.dataset.v){showView(n.dataset.v)}else{filter=n.dataset.f;showView("list");render()}});
 function showView(v){$$(".view").forEach(x=>x.classList.remove("on"));$("#v-"+v).classList.add("on");
   if(v!=="list"){$$("#side .nav").forEach(x=>x.classList.toggle("on",x.dataset.v===v))}
-  if(v==="settings")buildSettings();if(v==="lib")loadLib().then(drawLib);if(v==="search"){setTimeout(()=>$("#sq").focus(),30);loadWatches()}}
+  if(v==="settings")buildSettings();if(v==="lib")loadLib().then(drawLib);if(v==="list"&&typeof loadFolder==="function")loadFolder();if(v==="search"){setTimeout(()=>$("#sq").focus(),30);loadWatches()}}
 $("#qbox").oninput=e=>{needle=e.target.value.toLowerCase();render()};
 
 // ---- actions ----
@@ -579,6 +592,31 @@ function drawWebDl(list){const el=$("#wdl");if(!el)return;
     return `<div class="wdrow"><span class="tag adult">Web</span><span class="nm" title="${esc(d.title)}">${esc(d.title)}</span><span class="bar"><i style="width:${d.state==="done"?100:pct}%"></i></span><span class="st">${st}</span>${act}</div>`}).join("")}
 $("#wdl").addEventListener("click",e=>{const b=e.target.closest("button[data-w]");if(!b)return;api("/api/web/downloads/action?id="+b.dataset.id+"&action="+b.dataset.w,{method:"POST"}).then(pollWeb)});
 setInterval(()=>{if($("#v-list").classList.contains("on"))pollWeb()},1500);
+// ---- the download folder: what is in it right now, with Play / Show / Open / Rename / Recycle ----
+let fView=[],fBusy=false;
+const fOpen=()=>localStorage.getItem("swFolder")!=="0";
+function drawFolderHead(){$("#dlf").classList.toggle("closed",!fOpen());$("#dlfTog").textContent=fOpen()?"Hide":"Show";$("#dlfTog").title=fOpen()?"Hide the folder list":"Show the folder list"}
+async function loadFolder(){if(fBusy)return;fBusy=true;try{const r=await api("/api/folder");fView=r.entries||[];
+  $("#dlfPath").textContent=r.dir+(r.free>0?"  ·  "+fmtB(r.free)+" free":"");$("#dlfPath").title=r.dir;drawFolder()}catch(e){}finally{fBusy=false}}
+function drawFolder(){const el=$("#dlfList");drawFolderHead();
+  if(!fView.length){el.innerHTML='<div class="mini" style="padding:6px 2px">The download folder is empty.</div>';return}
+  el.innerHTML=fView.map((f,i)=>{const ic=f.dir?"📁":f.video?"🎬":"📄";
+    const sz=fmtB(f.size)+(f.dir?` · ${f.files} file${f.files===1?"":"s"}`:"");
+    return `<div class="frow" data-i="${i}"><span class="fi">${ic}</span><span class="nm" title="${esc(f.name)}">${esc(f.name)}</span>${f.inUse?'<span class="tag" title="A download is using it: it can be opened but not renamed or recycled">In use</span>':""}<span class="sz">${sz}</span><span class="dt">${new Date(f.mod*1000).toLocaleString([], {dateStyle:"medium",timeStyle:"short"})}</span>
+      ${f.video?`<button class="primary" data-f="play" title="Play in SwiftTorr's player${f.dir?" (the biggest video inside)":""}">${ICO.play}Play</button>`:""}<button data-f="reveal" title="Show in File Explorer">Show</button><button class="ic more" data-f="more" title="More">${ICO.more}</button></div>`}).join("")}
+async function folderAct(f,action,extra){try{await api("/api/folder/action?action="+action+(f?"&name="+encodeURIComponent(f.name):"")+(extra||""),{method:"POST"});return true}catch(e){toast(e.message,true);return false}}
+$("#dlfOpen").onclick=()=>folderAct(null,"explore");
+$("#dlfRef").onclick=loadFolder;
+$("#dlfTog").onclick=()=>{localStorage.setItem("swFolder",fOpen()?"0":"1");drawFolderHead();if(fOpen())loadFolder()};
+$("#dlfList").addEventListener("click",async e=>{const b=e.target.closest("button[data-f]");if(!b)return;const f=fView[+b.closest(".frow").dataset.i];if(!f)return;
+  if(b.dataset.f==="play"){if(await folderAct(f,"play"))toast("Opening the player…");return}
+  if(b.dataset.f==="reveal"){folderAct(f,"reveal");return}
+  showMenu(e,[["Open"+(f.dir?" folder":" with its app"),()=>folderAct(f,"open")],["Show in File Explorer",()=>folderAct(f,"reveal")],null,
+    ["Rename…",async()=>{if(f.inUse){toast("A download is using it: pause or remove that download first",true);return}const to=prompt("New name",f.name);if(!to||to===f.name)return;if(await folderAct(f,"rename","&to="+encodeURIComponent(to))){toast("Renamed");loadFolder()}}],
+    ["Move to Recycle Bin…",async()=>{if(f.inUse){toast("A download is using it: pause or remove that download first",true);return}if(!confirm(`Move "${f.name}" to the Recycle Bin?\nYou can restore it from there.`))return;if(await folderAct(f,"recycle")){toast("Moved to the Recycle Bin");loadFolder()}}]])});
+$("#dlfList").addEventListener("dblclick",e=>{const r=e.target.closest(".frow");if(!r||e.target.closest("button"))return;const f=fView[+r.dataset.i];if(f)folderAct(f,f.video&&!f.dir?"play":"open")});
+drawFolderHead();
+setInterval(()=>{if($("#v-list").classList.contains("on")&&fOpen())loadFolder()},4000);
 $("#sres").addEventListener("dblclick",e=>{const c=e.target.closest(".card");if(c&&!e.target.closest("button")){const x=sView[+c.dataset.n];if(x.page)webPlay(x);else if(x.video)playResult(x)}});
 function showMenu(e,items){const m=$("#menu");m.innerHTML="";for(const it of items){if(!it){m.append(document.createElement("hr"));continue}const d=document.createElement("div");d.textContent=it[0];d.onclick=()=>{m.style.display="none";it[1]()};m.append(d)}
   m.style.display="block";m.style.left=Math.min(e.clientX,innerWidth-m.offsetWidth-6)+"px";m.style.top=Math.min(e.clientY,innerHeight-m.offsetHeight-6)+"px"}

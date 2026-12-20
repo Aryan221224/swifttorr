@@ -231,6 +231,9 @@ type uiPlayer struct {
 	pendingSeek          int64 // resume position, applied once the stream is playing
 	lastPos              time.Time
 	title                string
+	quals                []string // a web video's qualities (Quality menu); empty otherwise
+	qualCur              int
+	switchQual           func(i int) (playJob, error)
 	scale                float64
 	font, small          uintptr
 	brushes              map[uintptr]uintptr
@@ -505,6 +508,7 @@ func (p *uiPlayer) open(j playJob) error {
 		return err
 	}
 	p.vp, p.health, p.onPos, p.pendingSeek, p.lastPos = vp, j.health, j.onPos, j.startMs, time.Now()
+	p.quals, p.qualCur, p.switchQual = j.quals, j.qualCur, j.switchQual
 	p.evState.Store(0)
 	p.buffering.Store(-1)
 	p.started, p.lastHealth, p.rateEMA, p.aheadSec = time.Now(), time.Time{}, 0, 0
@@ -597,6 +601,7 @@ const (
 	hAudio
 	hSubs
 	hFull
+	hQual
 	hSeek
 	hCount
 )
@@ -619,7 +624,13 @@ func (p *uiPlayer) areasFor(w int32) areas {
 	a[hSubs] = rect{rx - s(86), y, rx, y + btn}
 	rx -= s(86) + s(4)
 	a[hAudio] = rect{rx - s(62), y, rx, y + btn}
-	rx -= s(62) + s(14)
+	if p.hasQuals() { // web videos with a choice of qualities
+		rx -= s(62) + s(4)
+		a[hQual] = rect{rx - s(74), y, rx, y + btn}
+		rx -= s(74) + s(14)
+	} else {
+		rx -= s(62) + s(14)
+	}
 	a[hVol] = rect{rx - s(84), y + s(10), rx, y + s(26)}
 	rx -= s(84) + s(6)
 	a[hMute] = rect{rx - btn, y, rx, y + btn}
@@ -776,7 +787,10 @@ func (p *uiPlayer) paintBar(hdc uintptr, top, w int32) {
 		p.circle(mdc, fx, cy, knob, colText)
 	}
 
-	for _, i := range []int{hBack, hPlay, hFwd, hMute, hAudio, hSubs, hFull} {
+	for _, i := range []int{hBack, hPlay, hFwd, hMute, hAudio, hSubs, hFull, hQual} {
+		if i == hQual && !p.hasQuals() {
+			continue
+		}
 		if p.hover == i {
 			p.rrect(mdc, a[i], s(10), colHover)
 		}
@@ -818,6 +832,9 @@ func (p *uiPlayer) paintBar(hdc uintptr, top, w int32) {
 	p.circle(mdc, vx, (vt.t+vt.b)/2, s(5), colText)
 	p.text(mdc, "Audio", a[hAudio], dtCenter, colText, p.font)
 	p.text(mdc, "Subtitles", a[hSubs], dtCenter, colText, p.font)
+	if p.hasQuals() {
+		p.text(mdc, p.quals[p.qualCur]+" ▾", a[hQual], dtCenter, colText, p.font)
+	}
 	// fullscreen glyph: four corners
 	fc := a[hFull]
 	cx, cy2, k, t, l := (fc.l+fc.r)/2, (fc.t+fc.b)/2, s(8), s(2), s(6)
@@ -1157,6 +1174,62 @@ func (p *uiPlayer) trackMenu(spu bool, host uintptr, anchor rect) {
 	}
 }
 
+func (p *uiPlayer) hasQuals() bool {
+	return len(p.quals) > 1 && p.switchQual != nil && p.qualCur >= 0 && p.qualCur < len(p.quals)
+}
+
+// qualMenu lists a web video's qualities; a pick reloads the stream in that quality and resumes
+// at the same position.
+func (p *uiPlayer) qualMenu(host uintptr, anchor rect) {
+	if p.vp == nil || !p.hasQuals() {
+		return
+	}
+	m, _, _ := pPopup.Call()
+	defer pDestMn.Call(m)
+	for i, q := range p.quals {
+		fl := uintptr(mfString)
+		if i == p.qualCur {
+			fl |= mfChecked
+		}
+		pAppend.Call(m, fl, uintptr(2000+i), uintptr(unsafe.Pointer(utf16p(q))))
+	}
+	pt := point{anchor.l, anchor.t}
+	pClient2.Call(host, uintptr(unsafe.Pointer(&pt)))
+	pForeWnd.Call(p.hwnd)
+	id, _, _ := pTrack.Call(m, tpmReturn|tpmBottom, uintptr(pt.x), uintptr(pt.y), 0, p.hwnd, 0)
+	pPostMsg.Call(p.hwnd, 0, 0, 0)
+	i := int(id) - 2000
+	if id == 0 || i < 0 || i >= len(p.quals) || i == p.qualCur {
+		return
+	}
+	pos := p.vp.timeMs()
+	if p.pendingSeek > 0 && pos <= 0 {
+		pos = p.pendingSeek
+	}
+	sw := p.switchQual
+	go func() {
+		j, err := sw(i)
+		if err != nil {
+			return
+		}
+		j.startMs = pos
+		// hand the job to this (open) window, as playEmbedded does for a running player
+		plMu.Lock()
+		if !plRunning {
+			plMu.Unlock()
+			return
+		}
+		select {
+		case <-plJobs:
+		default:
+		}
+		plJobs <- j
+		h := plHwnd
+		plMu.Unlock()
+		pPostMsg.Call(h, wmOpenMedia, 0, 0)
+	}()
+}
+
 func (p *uiPlayer) cycleTrack(spu bool) {
 	if p.vp == nil {
 		return
@@ -1185,6 +1258,7 @@ func (p *uiPlayer) barDown(host uintptr, x, y int32) {
 	_, top := p.barHost()
 	a[hAudio].t += top
 	a[hSubs].t += top
+	a[hQual].t += top
 	switch p.hit(x, y) {
 	case hSeek:
 		if p.vp != nil && p.vp.lengthMs() > 0 {
@@ -1209,6 +1283,8 @@ func (p *uiPlayer) barDown(host uintptr, x, y int32) {
 		p.trackMenu(false, host, a[hAudio])
 	case hSubs:
 		p.trackMenu(true, host, a[hSubs])
+	case hQual:
+		p.qualMenu(host, a[hQual])
 	}
 	p.refresh()
 }
