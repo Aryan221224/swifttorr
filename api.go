@@ -374,8 +374,13 @@ func (s *Server) Handler() http.Handler {
 		_ = rd.Close()
 		u := fmt.Sprintf("http://127.0.0.1:%d/stream/%s/%d?t=%s", s.port, hash, idx, s.token)
 		title := strings.TrimSuffix(filepath.Base(f.DisplayPath()), filepath.Ext(f.DisplayPath()))
-		health := func(frac float64) (float64, int64, int64, bool) { return s.m.StreamHealth(hash, idx, frac) }
-		if err := playEmbedded(u, title, health); err != nil {
+		health := func(frac float64) (float64, int64, int64, bool, int64) { return s.m.StreamHealth(hash, idx, frac) }
+		var startMs int64
+		if q.Get("restart") != "1" {
+			startMs = s.m.ResumeAt(hash)
+		}
+		pos := func(posMs, lenMs int64) { s.m.RecordPlayback(hash, posMs, lenMs) }
+		if err := playEmbedded(playJob{url: u, title: title, health: health, startMs: startMs, onPos: pos}); err != nil {
 			log.Printf("player: %v", err)
 			if vlc := findVLC(); vlc != "" && launchVLC(vlc, u) == nil {
 				writeJSON(w, map[string]any{"ok": true, "embedded": false})
@@ -384,7 +389,28 @@ func (s *Server) Handler() http.Handler {
 			fail(w, err, 500)
 			return
 		}
-		writeJSON(w, map[string]any{"ok": true, "embedded": true})
+		writeJSON(w, map[string]any{"ok": true, "embedded": true, "resumeMs": startMs})
+	}))
+	// the user's own library: titles saved to stream later, and Continue watching
+	mux.HandleFunc("GET /api/library", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"library": s.m.Library()})
+	}))
+	mux.HandleFunc("POST /api/library", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		var e LibEntry
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&e); err != nil {
+			fail(w, err, 400)
+			return
+		}
+		out, err := s.m.SaveToLibrary(e)
+		if err != nil {
+			fail(w, err, 400)
+			return
+		}
+		writeJSON(w, out)
+	}))
+	mux.HandleFunc("POST /api/library/remove", s.guard(func(w http.ResponseWriter, r *http.Request) {
+		s.m.RemoveFromLibrary(r.URL.Query().Get("id"), r.URL.Query().Get("progress") == "1")
+		writeJSON(w, map[string]bool{"ok": true})
 	}))
 	// stream a file while it is downloading (browser <video>, VLC, mpv, Kodi...)
 	mux.HandleFunc("GET /stream/{hash}/{idx}", s.guard(func(w http.ResponseWriter, r *http.Request) {

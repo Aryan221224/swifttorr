@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/anacrolix/missinggo/v2/resource"
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
@@ -35,17 +34,30 @@ type Settings struct {
 	AddTrackers bool   `json:"addTrackers"`
 	SeqDefault  bool   `json:"seqDefault"`
 	MaxConns    int    `json:"maxConns"` // per torrent
+	// StreamCacheMB caps the disk used while playing (the rolling cache); 0 = default
+	StreamCacheMB int `json:"streamCacheMB"`
+}
+
+const defaultStreamCacheMB = 2048
+
+func (s Settings) streamCache() int64 {
+	mb := s.StreamCacheMB
+	if mb <= 0 {
+		mb = defaultStreamCacheMB
+	}
+	return int64(mb) << 20
 }
 
 func defaultSettings() Settings {
 	home, _ := os.UserHomeDir()
 	return Settings{
-		DownloadDir: filepath.Join(home, "Downloads", "SwiftTorr"),
-		MaxActive:   4,
-		ListenPort:  42069,
-		SeedAfter:   true,
-		AddTrackers: true,
-		MaxConns:    100,
+		DownloadDir:   filepath.Join(home, "Downloads", "SwiftTorr"),
+		MaxActive:     4,
+		ListenPort:    42069,
+		SeedAfter:     true,
+		AddTrackers:   true,
+		MaxConns:      100,
+		StreamCacheMB: defaultStreamCacheMB,
 	}
 }
 
@@ -64,9 +76,10 @@ type saved struct {
 }
 
 type persisted struct {
-	Settings Settings `json:"settings"`
-	Items    []saved  `json:"items"`
-	Watches  []Watch  `json:"watches,omitempty"`
+	Settings Settings   `json:"settings"`
+	Items    []saved    `json:"items"`
+	Watches  []Watch    `json:"watches,omitempty"`
+	Library  []LibEntry `json:"library,omitempty"`
 }
 
 type item struct {
@@ -86,6 +99,7 @@ type item struct {
 	complete  bool
 	streamTil time.Time
 	tailDone  map[int]bool // files whose end has already been prefetched for streaming
+	ring      *ringStore   // the rolling cache of a stream-only torrent
 }
 
 // Manager owns the torrent client and all torrents.
@@ -107,6 +121,7 @@ type Manager struct {
 	extraTrackers []string // fresh public trackers (cached + refreshed online)
 
 	watches  []*Watch
+	library  []*LibEntry
 	OnNotify func(title, body string)
 	searchFn func(SearchOpts) ([]Result, map[string]string) // test hook; nil = Search
 }
@@ -222,6 +237,10 @@ func NewManager(cfgDir string, testing bool) (*Manager, error) {
 		w.running = false
 		m.watches = append(m.watches, &w)
 	}
+	for i := range p.Library {
+		e := p.Library[i]
+		m.library = append(m.library, &e)
+	}
 	go m.tickLoop()
 	go m.watchLoop()
 	return m, nil
@@ -242,44 +261,24 @@ func (m *Manager) storeFor(dir string) storage.ClientImpl {
 // streamCacheDir is where a stream-only torrent keeps what it has fetched.
 func streamCacheDir(dir, hash string) string { return filepath.Join(dir, ".swifttorr-stream", hash) }
 
-// mkdirProvider creates parent directories before handing out instances, and gives each instance
-// the Readdirnames the piece storage needs for listing a piece's blocks.
-type mkdirProvider struct{ resource.Provider }
-
-type dirInstance struct {
-	resource.Instance
-	path string
+// streamStoreFor is the storage for stream-only torrents: a rolling cache of at most the
+// configured size (see ringstore.go), deleted when the torrent goes away.
+func (m *Manager) streamStoreFor(dir, hash string) *ringStore {
+	return newRingStore(filepath.Join(streamCacheDir(dir, hash), "cache.bin"), m.set.streamCache())
 }
 
-func (d dirInstance) Readdirnames() ([]string, error) {
-	f, err := os.Open(d.path)
-	if err != nil {
-		return nil, err
+// attachRing connects a stream-only torrent to its rolling cache: recycled pieces are reported
+// back to the torrent (so they are fetched again if needed, e.g. after seeking back), and streams
+// get more peer connections, since a high-bitrate file needs many peers at once.
+func (m *Manager) attachRing(it *item) {
+	if it.ring == nil {
+		return
 	}
-	defer f.Close()
-	return f.Readdirnames(-1)
-}
-
-func (p mkdirProvider) NewInstance(path string) (resource.Instance, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, err
-	}
-	i, err := p.Provider.NewInstance(path)
-	if err != nil {
-		return nil, err
-	}
-	return dirInstance{i, path}, nil
-}
-
-// streamStoreFor is the storage for stream-only torrents: one small file per fetched block under
-// .swifttorr-stream/<hash>, so disk use equals exactly what was fetched (no pre-allocated or
-// sparse multi-GB file, whatever the file system) and removing it is deleting one folder.
-func (m *Manager) streamStoreFor(dir, hash string) storage.ClientImpl {
-	return storage.NewResourcePieces(resource.TranslatedProvider{
-		BaseProvider:  mkdirProvider{resource.OSFileProvider{}},
-		BaseLocation:  streamCacheDir(dir, hash),
-		JoinLocations: func(base, rel string) string { return filepath.Join(base, filepath.FromSlash(rel)) },
-	})
+	t := it.t
+	it.ring.mu.Lock()
+	it.ring.onEvict = func(i int) { t.Piece(i).UpdateCompletion() }
+	it.ring.mu.Unlock()
+	t.SetMaxEstablishedConns(max(m.set.MaxConns*2, 200))
 }
 
 func (m *Manager) torrentFile(hash string) string {
@@ -300,8 +299,10 @@ func (m *Manager) restore(s saved) {
 	if s.Dir == "" {
 		s.Dir = m.set.DownloadDir
 	}
+	var ring *ringStore
 	if s.StreamOnly {
-		spec.Storage = m.streamStoreFor(s.Dir, s.Hash)
+		ring = m.streamStoreFor(s.Dir, s.Hash)
+		spec.Storage = ring
 	} else {
 		spec.Storage = m.storeFor(s.Dir)
 	}
@@ -309,7 +310,8 @@ func (m *Manager) restore(s saved) {
 	if err != nil {
 		return
 	}
-	it := &item{saved: s, t: t}
+	it := &item{saved: s, t: t, ring: ring}
+	m.attachRing(it)
 	m.watchWriteErrors(it)
 	m.items[s.Hash] = it
 }
@@ -321,6 +323,9 @@ func (m *Manager) saveLocked() {
 	}
 	for _, w := range m.watches {
 		p.Watches = append(p.Watches, *w)
+	}
+	for _, e := range m.library {
+		p.Library = append(p.Library, *e)
 	}
 	b, _ := json.MarshalIndent(p, "", " ")
 	tmp := filepath.Join(m.cfgDir, "state.json.tmp")
@@ -383,8 +388,10 @@ func (m *Manager) addSpec(spec *torrent.TorrentSpec, magnet string, stream ...bo
 		}
 	}
 	dir := m.set.DownloadDir
+	var ring *ringStore
 	if streaming {
-		spec.Storage = m.streamStoreFor(dir, hash)
+		ring = m.streamStoreFor(dir, hash)
+		spec.Storage = ring
 	} else {
 		spec.Storage = m.storeFor(dir)
 	}
@@ -400,7 +407,8 @@ func (m *Manager) addSpec(spec *torrent.TorrentSpec, magnet string, stream ...bo
 	it := &item{saved: saved{
 		Hash: hash, Name: name, Magnet: magnet, Dir: dir,
 		Sequential: m.set.SeqDefault, Added: time.Now().UnixNano(), StreamOnly: streaming,
-	}, t: t}
+	}, t: t, ring: ring}
+	m.attachRing(it)
 	m.watchWriteErrors(it)
 	m.items[hash] = it
 	m.saveLocked()
@@ -626,13 +634,19 @@ func (m *Manager) UpdateSettings(s Settings) error {
 	if s.ListenPort <= 0 || s.ListenPort > 65535 {
 		s.ListenPort = m.set.ListenPort
 	}
+	if s.StreamCacheMB <= 0 {
+		s.StreamCacheMB = m.set.StreamCacheMB
+	}
+	s.StreamCacheMB = min(max(s.StreamCacheMB, 512), 65536)
 	m.set = s
 	m.dl.SetLimit(kbToLimit(s.DownKBps))
 	m.dl.SetBurst(burstFor(s.DownKBps))
 	m.ul.SetLimit(kbToLimit(s.UpKBps))
 	m.ul.SetBurst(burstFor(s.UpKBps))
 	for _, it := range m.items {
-		if it.t.Info() != nil {
+		if it.ring != nil {
+			it.t.SetMaxEstablishedConns(max(s.MaxConns*2, 200))
+		} else if it.t.Info() != nil {
 			it.t.SetMaxEstablishedConns(s.MaxConns)
 		}
 	}
@@ -913,24 +927,15 @@ func (m *Manager) StreamFile(hash string, idx int) (torrent.Reader, *torrent.Fil
 		return nil, nil, errors.New("bad file index")
 	}
 	f := files[idx]
-	// make sure the file is selected and active
-	if contains(it.Skip, idx) {
-		var ns []int
-		for _, s := range it.Skip {
-			if s != idx {
-				ns = append(ns, s)
-			}
-		}
-		it.Skip = ns
-		it.skipDone = false
-	}
-	if !it.StreamOnly {
-		f.SetPriority(types.PiecePriorityNormal)
-	}
+	// Watching never turns into downloading: the reader fetches just what is played (its own
+	// piece priorities), and a file the user left unselected stays unselected.
 	if it.StreamOnly {
 		// Stream-only files are sparse, so only the played part needs room; keep a margin of
 		// the read-ahead window plus 256 MB so playback can't fill the drive.
 		need := streamReadahead(f.Length()) + 256<<20
+		if it.ring != nil {
+			need = it.ring.budget + 256<<20 // the rolling cache never grows past its size
+		}
 		if free := freeDisk(it.Dir); free > 0 && free < need {
 			return nil, nil, fmt.Errorf("not enough free disk space to stream this (%d MB free, need about %d MB)", free>>20, need>>20)
 		}
@@ -940,7 +945,11 @@ func (m *Manager) StreamFile(hash string, idx int) (torrent.Reader, *torrent.Fil
 	it.streamTil = time.Now().Add(30 * time.Second)
 	it.t.AllowDataDownload()
 	r := f.NewReader()
-	tuneReader(r, f)
+	var cache int64
+	if it.ring != nil {
+		cache = it.ring.budget
+	}
+	tuneReader(r, f, cache)
 	m.prefetchTail(it, f)
 	return r, f, nil
 }

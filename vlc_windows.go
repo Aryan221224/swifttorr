@@ -91,7 +91,7 @@ func loadLibVLC() (*libvlc, error) {
 	args := []string{
 		"--ignore-config", "--no-video-title-show", "--no-osd", "--no-snapshot-preview", "--no-stats",
 		"--quiet", "--avcodec-hw=any", "--http-reconnect",
-		"--network-caching=6000", "--file-caching=1500",
+		"--network-caching=2000", "--file-caching=1500",
 	}
 	argv := make([]*byte, len(args))
 	for i, a := range args {
@@ -130,7 +130,11 @@ func (l *libvlc) newPlayer(url string, hwnd uintptr) (*vlcPlayer, error) {
 		return nil, errors.New("can't open this stream")
 	}
 	defer l.call("libvlc_media_release", m)
-	for _, o := range []string{":network-caching=6000", ":http-reconnect", ":avcodec-hw=any"} {
+	// SwiftTorr keeps the real buffer (the torrent read-ahead on disk), so VLC's own network
+	// cache only has to cover the hop from 127.0.0.1: a short one starts and seeks faster. A big
+	// prefetch buffer with large reads keeps up with 100+ Mbit/s 4K remuxes.
+	for _, o := range []string{":network-caching=2000", ":http-reconnect", ":avcodec-hw=any",
+		":prefetch-buffer-size=131072", ":prefetch-read-size=1048576"} {
 		b, _ := syscall.BytePtrFromString(o)
 		l.call("libvlc_media_add_option", m, uintptr(unsafe.Pointer(b)))
 	}

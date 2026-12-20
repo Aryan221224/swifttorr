@@ -5,7 +5,6 @@ go 1.26.12
 require (
 	fyne.io/systray v1.12.2
 	github.com/anacrolix/generics v0.3.0
-	github.com/anacrolix/missinggo/v2 v2.13.0
 	github.com/anacrolix/torrent v1.66.2
 	golang.org/x/time v0.16.0
 )
@@ -22,6 +21,7 @@ require (
 	github.com/anacrolix/log v0.17.1-0.20251118025802-918f1157b7bb // indirect
 	github.com/anacrolix/missinggo v1.3.0 // indirect
 	github.com/anacrolix/missinggo/perf v1.0.0 // indirect
+	github.com/anacrolix/missinggo/v2 v2.13.0 // indirect
 	github.com/anacrolix/mmsg v1.0.1 // indirect
 	github.com/anacrolix/multiless v0.5.0 // indirect
 	github.com/anacrolix/stm v0.5.0 // indirect

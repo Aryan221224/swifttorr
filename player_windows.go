@@ -219,9 +219,6 @@ var (
 	colBad    = rgb(255, 69, 58)
 )
 
-// streamHealth reports download progress around the playhead (see Manager.StreamHealth).
-type streamHealth func(frac float64) (rate float64, ahead, flen int64, done bool)
-
 // ---- the player's state, owned by the UI thread ----
 
 type uiPlayer struct {
@@ -230,6 +227,9 @@ type uiPlayer struct {
 	vp                   *vlcPlayer
 	evs                  *vlcEvents
 	health               streamHealth
+	onPos                func(posMs, lenMs int64)
+	pendingSeek          int64 // resume position, applied once the stream is playing
+	lastPos              time.Time
 	title                string
 	scale                float64
 	font, small          uintptr
@@ -264,16 +264,11 @@ type uiPlayer struct {
 	icon      uintptr
 }
 
-type openJob struct {
-	url, title string
-	health     streamHealth
-}
-
 var (
 	plMu      sync.Mutex
 	plRunning bool
 	plHwnd    uintptr
-	plJobs    = make(chan openJob, 1)
+	plJobs    = make(chan playJob, 1)
 	plDone    chan struct{}
 	theP      *uiPlayer
 	lastVol   = 100 // remembered between videos
@@ -283,12 +278,11 @@ var (
 )
 
 // playEmbedded opens (or replaces what is playing in) SwiftTorr's own player window.
-func playEmbedded(url, title string, health streamHealth) error {
+func playEmbedded(job playJob) error {
 	lib, err := getLibVLC()
 	if err != nil {
 		return err
 	}
-	job := openJob{url, title, health}
 	plMu.Lock()
 	for plRunning && theP != nil && theP.closing { // an old window is still shutting down
 		d := plDone
@@ -315,7 +309,7 @@ func playEmbedded(url, title string, health streamHealth) error {
 	return <-ready
 }
 
-func runPlayer(lib *libvlc, job openJob, ready chan<- error) {
+func runPlayer(lib *libvlc, job playJob, ready chan<- error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	p := &uiPlayer{lib: lib, scale: 1, hover: -1, brushes: map[uintptr]uintptr{}}
@@ -493,15 +487,16 @@ func loadAppIcon() uintptr {
 }
 
 // open (re)starts playback in this window.
-func (p *uiPlayer) open(j openJob) error {
+func (p *uiPlayer) open(j playJob) error {
 	if p.vp != nil {
+		p.reportPos()
 		p.stopCurrent()
 	}
 	vp, err := p.lib.newPlayer(j.url, p.video)
 	if err != nil {
 		return err
 	}
-	p.vp, p.health = vp, j.health
+	p.vp, p.health, p.onPos, p.pendingSeek, p.lastPos = vp, j.health, j.onPos, j.startMs, time.Now()
 	p.evState.Store(0)
 	p.buffering.Store(-1)
 	p.started, p.lastHealth, p.rateEMA, p.aheadSec = time.Now(), time.Time{}, 0, 0
@@ -844,6 +839,9 @@ func (p *uiPlayer) status(v view) (string, uintptr) {
 	if b := p.buffering.Load(); b >= 0 && b < 1000 && v.state != statePaused {
 		return fmt.Sprintf("Buffering %d%%", b/10), colDim
 	}
+	if p.pendingSeek > 0 {
+		return "Resuming at " + fmtTime(p.pendingSeek) + "…", colDim
+	}
 	switch v.state {
 	case 0, stateOpening:
 		return "Connecting…", colDim
@@ -851,6 +849,34 @@ func (p *uiPlayer) status(v view) (string, uintptr) {
 		return "Finished — press Play to watch again", colDim
 	}
 	return "", colDim
+}
+
+// reportPos records how far the current title was watched (for Continue watching).
+func (p *uiPlayer) reportPos() {
+	if p.vp == nil || p.onPos == nil {
+		return
+	}
+	if l, t := p.vp.lengthMs(), p.vp.timeMs(); l > 0 && t > 0 {
+		cb := p.onPos
+		go cb(t, l)
+	}
+	p.lastPos = time.Now()
+}
+
+// posTick applies a pending resume position once the stream plays, and saves the position
+// every few seconds.
+func (p *uiPlayer) posTick() {
+	if p.vp == nil {
+		return
+	}
+	if p.pendingSeek > 0 && p.vp.state() == statePlay && p.vp.lengthMs() > 0 {
+		t := p.pendingSeek
+		p.pendingSeek = 0
+		p.seekTo(t)
+	}
+	if time.Since(p.lastPos) > 5*time.Second && p.pendingSeek == 0 {
+		p.reportPos()
+	}
 }
 
 // ---- smart buffering ----
@@ -868,7 +894,7 @@ func (p *uiPlayer) smartTick() {
 		return
 	}
 	frac := float64(cur) / float64(length)
-	rate, ahead, flen, done := p.health(frac)
+	rate, ahead, flen, done, cache := p.health(frac)
 	if flen <= 0 {
 		return
 	}
@@ -889,6 +915,9 @@ func (p *uiPlayer) smartTick() {
 	}
 	p.aheadSec = float64(ahead) / bitrate
 	need := min((bitrate-p.rateEMA)*remain*1.1, float64(flen)*(1-frac))
+	if cache > 0 { // the rolling cache can only hold so much ahead of the playhead
+		need = min(need, float64(cache)*0.65)
+	}
 	st := p.vp.state()
 	if p.smartWait {
 		if float64(ahead) >= need || (p.rateEMA >= bitrate*1.1 && p.aheadSec >= 15) {
@@ -1247,6 +1276,7 @@ func (p *uiPlayer) close() {
 		return
 	}
 	p.closing = true
+	p.reportPos()
 	p.hideOverlay()
 	pShowWin.Call(p.hwnd, swHide)
 	pKillTmr.Call(p.hwnd, timerUI)
@@ -1306,6 +1336,7 @@ func wndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		pSetPos.Call(hwnd, 0, uintptr(rc.l), uintptr(rc.t), uintptr(rc.r-rc.l), uintptr(rc.b-rc.t), swpNoZ|swpNoAct)
 		return 0
 	case wmTimer:
+		p.posTick()
 		p.smartTick()
 		p.overlayTick()
 		p.refresh()

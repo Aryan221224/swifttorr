@@ -19,9 +19,16 @@
 - Sources: The Pirate Bay sorted by seeders (plus a Knaben mirror), with an optional *More sources* switch (1337x, LimeTorrents, YTS, Nyaa, Torrents-CSV, Internet Archive).
 - *Watch for it*: keeps searching in the background until something turns up, then notifies you or downloads it.
 
+**Play and Download are separate**
+- **Play** streams and saves nothing: only the part being watched is fetched, into a rolling cache of at most 2 GB (adjustable in Settings) whatever the size of the film, and it is deleted after playback. Streams never show up as downloads.
+- **↓ Download** is the only way a file is kept. Pressing it on something you are streaming turns it into a normal, full download.
+
+**My Library**
+- Bookmark any video result to stream it later; it is not downloaded.
+- *Continue watching*: the player remembers where you stopped and resumes there (Start over is one click away).
+
 **Built-in player** (VLC's engine, libvlc)
 - Plays almost any format, including 4K HEVC / HDR / Dolby Vision, TrueHD and DTS, with hardware decoding.
-- Streams without saving: only the part being watched is fetched, and it is deleted shortly after the player closes.
 - Smart buffering: if your connection is slower than the video, the player waits once, shows how long, and then plays to the end without stopping. Press Space to start anyway.
 - Seek bar that shows what is already downloaded, ±10 s, volume, audio and subtitle tracks, fullscreen with an auto-hiding bar.
 - Keys: Space play/pause · ←/→ 5 s (Shift 30 s, Ctrl 60 s) · ↑/↓ volume · M mute · F fullscreen · A / S next audio / subtitle track.
@@ -34,7 +41,7 @@
 - Local-only web server (127.0.0.1) protected by a secret token and a Host check.
 
 ## Streaming, honestly
-A stream can only play smoothly if the download keeps up with the video's bitrate. A 2 GB 1080p film needs about 2–3 Mbit/s; a 90 GB 4K remux needs about 140 Mbit/s. SwiftTorr fetches the bytes right at the playhead first, keeps a read-ahead window sized to the file's bitrate, grabs the container index at the end of the file early, and, when the line is too slow, buffers once up front instead of stalling again and again.
+A stream can only play smoothly if the download keeps up with the video's bitrate. A 2 GB 1080p film needs about 2–3 Mbit/s; a 90 GB 4K Blu-ray remux needs about 140 Mbit/s from the swarm. SwiftTorr fetches the bytes right at the playhead first, keeps a read-ahead of up to ~90 s of video inside the rolling cache, grabs the container index at the end of the file early, opens up to 200 peer connections for a stream, and, when the line is too slow, buffers as much as the cache allows up front instead of stalling again and again. A bigger streaming cache in Settings means fewer pauses on a slow line.
 
 ## Build
 ```

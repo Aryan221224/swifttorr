@@ -361,3 +361,58 @@ func TestDownloadAfterStreamKeepsFullFile(t *testing.T) {
 		t.Fatal("a real download was removed like a stream")
 	}
 }
+
+// Playing keeps disk use to the rolling cache: a file several times bigger than the cache
+// streams correctly from start to end while the cache file never grows past its size.
+func TestStreamUsesBoundedCache(t *testing.T) {
+	old := minStreamCache
+	minStreamCache = 1 << 20
+	defer func() { minStreamCache = old }()
+	tb, data, addr := seeder(t, 12<<20, "remux.mkv")
+	m := newMgr(t)
+	m.set.StreamCacheMB = 2 // 2 MB cache for a 12 MB file
+	mi, _ := metainfo.Load(bytes.NewReader(tb))
+	hash, err := m.AddStream("magnet:?xt=urn:btih:" + mi.HashInfoBytes().HexString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := m.items[hash]
+	it.t.AddPeers([]torrent.PeerInfo{{Addr: mustAddr(addr), Trusted: true}})
+	waitFor(t, "metadata", 15*time.Second, func() bool { m.mu.Lock(); defer m.mu.Unlock(); return it.t.Info() != nil })
+	rd, _, err := m.StreamFile(hash, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rd.Close()
+	cacheFile := filepath.Join(streamCacheDir(it.Dir, hash), "cache.bin")
+	var maxCache int64
+	got := make([]byte, 0, len(data))
+	buf := make([]byte, 256<<10)
+	deadline := time.Now().Add(60 * time.Second)
+	for len(got) < len(data) && time.Now().Before(deadline) {
+		n, err := rd.Read(buf)
+		got = append(got, buf[:n]...)
+		if st, e := os.Stat(cacheFile); e == nil {
+			maxCache = max(maxCache, st.Size())
+		}
+		if err != nil {
+			break
+		}
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatalf("streamed %d of %d bytes, content match %v", len(got), len(data), bytes.Equal(got, data[:len(got)]))
+	}
+	// the cache may grow by a few slots while pieces are still in flight, never to the file size
+	if maxCache == 0 || maxCache > 4<<20 {
+		t.Fatalf("cache grew to %d bytes for a %d byte file with a 2 MB cache", maxCache, len(data))
+	}
+	t.Logf("12 MB streamed through a cache of at most %d KB", maxCache>>10)
+	// seeking back to a part that was recycled fetches it again
+	if _, err := rd.Seek(4<<20, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	back := make([]byte, 1<<20)
+	if _, err := io.ReadFull(rd, back); err != nil || !bytes.Equal(back, data[4<<20:5<<20]) {
+		t.Fatalf("seek back after recycling: %v", err)
+	}
+}

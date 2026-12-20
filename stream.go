@@ -34,9 +34,15 @@ func streamHotWindow(size int64) int64 {
 	return max(int64(streamBitrate(size)*hotWindowSec), minHotWindow)
 }
 
-// tuneReader applies the readahead window for file f to a reader.
-func tuneReader(r torrent.Reader, f *torrent.File) {
+// tuneReader applies the readahead window for file f to a reader. cache > 0 is the rolling-cache
+// size of a stream-only torrent: there the reader looks further ahead (up to ~90 s of video,
+// within 70% of the cache), so a high-bitrate file keeps a deep buffer of whatever the swarm can
+// deliver; recycled pieces behind the playhead make room for it.
+func tuneReader(r torrent.Reader, f *torrent.File, cache int64) {
 	ra := streamReadahead(f.Length())
+	if cache > 0 {
+		ra = max(ra, min(int64(streamBitrate(f.Length())*90), cache*7/10))
+	}
 	r.SetResponsive() // hand data to the player as soon as chunks arrive, don't wait for piece hashing
 	r.SetReadaheadFunc(func(torrent.ReadaheadContext) int64 { return ra })
 }
@@ -121,7 +127,7 @@ func (m *Manager) prefetchTail(it *item, f *torrent.File) {
 // StreamHealth reports, for the player's position frac (0..1) in file idx: the torrent's download
 // rate (bytes/s), how many bytes from that position on are already downloaded without a gap, the
 // file's length, and whether everything from there to the end is already here.
-func (m *Manager) StreamHealth(hash string, idx int, frac float64) (rate float64, ahead, flen int64, done bool) {
+func (m *Manager) StreamHealth(hash string, idx int, frac float64) (rate float64, ahead, flen int64, done bool, cache int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	it, err := m.get(hash)
@@ -134,6 +140,9 @@ func (m *Manager) StreamHealth(hash string, idx int, frac float64) (rate float64
 	}
 	f := files[idx]
 	flen, rate = f.Length(), it.downRate
+	if it.ring != nil {
+		cache = it.ring.budget
+	}
 	pl := it.t.Info().PieceLength
 	if pl <= 0 || flen <= 0 {
 		return
@@ -145,5 +154,17 @@ func (m *Manager) StreamHealth(hash string, idx int, frac float64) (rate float64
 		p++
 	}
 	ahead = min(max(int64(p)*pl-(f.Offset()+pos), 0), flen-pos)
-	return rate, ahead, flen, p >= end
+	return rate, ahead, flen, p >= end, cache
+}
+
+// streamHealth reports download progress around the playhead (see Manager.StreamHealth).
+type streamHealth func(frac float64) (rate float64, ahead, flen int64, done bool, cache int64)
+
+// playJob is what the built-in player should play: the stream URL, its title, download progress,
+// where to start (resume), and a callback that records how far it was watched.
+type playJob struct {
+	url, title string
+	health     streamHealth
+	startMs    int64
+	onPos      func(posMs, lenMs int64)
 }
