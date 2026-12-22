@@ -310,9 +310,7 @@ func searchTXXX(ctx context.Context, name, host, q string) ([]Result, error) {
 			Views    string `json:"video_viewed"`
 			Date     string `json:"post_date"`
 			Thumb    string `json:"scr"`
-			Props    struct {
-				HD any `json:"hd"`
-			} `json:"props"`
+			Props    any    `json:"props"` // {"hd":"1",…}, or [] when there are none
 		} `json:"videos"`
 	}
 	u := "https://" + host + "/api/videos2.php?params=14400/str/relevance/60/search..1.all..&s=" + url.QueryEscape(q)
@@ -331,7 +329,7 @@ func searchTXXX(ctx context.Context, name, host, q string) ([]Result, error) {
 		}
 		r := Result{Title: t, Page: "https://" + host + "/videos/" + x.ID + "/" + x.Dir + "/", Thumb: x.Thumb, Duration: clockSecs(x.Duration),
 			Views: atoi64(x.Views), Source: name, Adult: true, Video: true, Category: "XXX · Web video"}
-		if fmt.Sprint(x.Props.HD) == "1" {
+		if p, ok := x.Props.(map[string]any); ok && fmt.Sprint(p["hd"]) == "1" {
 			r.Quality = "720p"
 		}
 		if d, err := time.Parse("2006-01-02 15:04:05", x.Date); err == nil {

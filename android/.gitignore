@@ -1,0 +1,9 @@
+local.properties
+keystore.properties
+*.jks
+.gradle/
+build/
+app/build/
+app/src/main/jniLibs/
+app/src/main/assets/yt-dlp.bin
+.deps/

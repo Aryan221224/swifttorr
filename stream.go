@@ -319,4 +319,5 @@ type playJob struct {
 	quals      []string
 	qualCur    int
 	switchQual func(i int) (playJob, error)
+	auto       bool // the quality was left to SwiftTorr
 }

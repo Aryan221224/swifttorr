@@ -121,6 +121,10 @@ func (s *Socket) Close() error {
 	return err
 }
 
+// Resolve looks up tracker addresses when set (SwiftTorr: phones remember the answers, as a lookup
+// for every packet overwhelms the name server of some VPNs).
+var Resolve func(network, address string) (*net.UDPAddr, error)
+
 // Allows a UDP Client to write packets to an endpoint without knowing about the network specifics.
 type socketWriter struct {
 	s       *Socket
@@ -128,7 +132,11 @@ type socketWriter struct {
 }
 
 func (me socketWriter) Write(p []byte) (n int, err error) {
-	addr, err := net.ResolveUDPAddr(me.s.network(), me.address)
+	resolve := net.ResolveUDPAddr
+	if Resolve != nil {
+		resolve = Resolve
+	}
+	addr, err := resolve(me.s.network(), me.address)
 	if err != nil {
 		return
 	}

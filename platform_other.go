@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !android && !mobile
 
 package main
 
@@ -7,14 +7,14 @@ import (
 	"syscall"
 )
 
-func hideCmd(c *exec.Cmd)                  {}
-func keepAwake(on bool)                    {}
-func registerAssoc() error                 { return nil }
-func setAutostart(bool) error              { return nil }
-func autostartEnabled() bool               { return false }
-func toast(title, body string)             {}
-func pickFolder(start string) string       { return "" }
-func openURLApp(url string)                { _ = exec.Command("xdg-open", url).Start() }
+func hideCmd(c *exec.Cmd)            {}
+func keepAwake(on bool)              {}
+func registerAssoc() error           { return nil }
+func setAutostart(bool) error        { return nil }
+func autostartEnabled() bool         { return false }
+func toast(title, body string)       {}
+func pickFolder(start string) string { return "" }
+func openURLApp(url string)          { _ = exec.Command("xdg-open", url).Start() }
 func openPrivate(url string) {
 	if exec.Command("brave-browser", "--incognito", url).Start() != nil {
 		_ = exec.Command("xdg-open", url).Start()

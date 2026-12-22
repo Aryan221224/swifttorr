@@ -26,7 +26,17 @@ import (
 // ytFormat: the best single file with picture and sound (no merging, so no ffmpeg needed), up to 4K.
 const ytFormat = "b[height<=2160]/b"
 
+// ytScript and ytExec replace the bundled yt-dlp.exe where it runs another way (Android: the
+// yt-dlp program with the app's own Python).
+var (
+	ytScript string
+	ytExec   func(ctx context.Context, script string, args []string) (*exec.Cmd, error)
+)
+
 func ytdlpPath() string {
+	if ytScript != "" {
+		return ytScript
+	}
 	name := "yt-dlp"
 	if os.PathSeparator == '\\' {
 		name += ".exe"
@@ -51,7 +61,11 @@ func ytCmd(ctx context.Context, args ...string) (*exec.Cmd, error) {
 	if p == "" {
 		return nil, errNoYtdlp
 	}
-	c := exec.CommandContext(ctx, p, append([]string{"--no-warnings", "--no-playlist", "--socket-timeout", "30"}, args...)...)
+	args = append([]string{"--no-warnings", "--no-playlist", "--socket-timeout", "30"}, args...)
+	if ytExec != nil {
+		return ytExec(ctx, p, args)
+	}
+	c := exec.CommandContext(ctx, p, args...)
 	hideCmd(c)
 	return c, nil
 }
@@ -64,7 +78,7 @@ type webStream struct {
 	Title   string
 	Height  int
 	Dur     float64
-	Direct  bool // found by SwiftTorr (not yt-dlp on the page itself): downloads save this URL
+	Direct  bool         // found by SwiftTorr (not yt-dlp on the page itself): downloads save this URL
 	Quals   []webQuality // the qualities on offer (see webquality.go)
 	at      time.Time
 }
@@ -334,6 +348,8 @@ var (
 	reProg = regexp.MustCompile(`^SWT\|\s*([\d.]+)%\|([^|]*)\|([^|]*)$`)
 )
 
+var reNetErr = regexp.MustCompile(`(?i)timed? ?out|timeout|reset by peer|connection (aborted|refused|broken)|No address associated|unreachable|EOF|temporar|handshake|HTTP 5\d\d|broken pipe`)
+
 // StartWebDownload saves a web video into dir with yt-dlp.
 func StartWebDownload(dir, page, title, source, quality string) (*WebDownload, error) {
 	if ytdlpPath() == "" {
@@ -354,9 +370,18 @@ func StartWebDownload(dir, page, title, source, quality string) (*WebDownload, e
 	go func() {
 		defer cancel()
 		err := runWebDownload(ctx, d, dir)
+		for n := 1; mobileBuild && n <= 4 && err != nil && ctx.Err() == nil && reNetErr.MatchString(err.Error()); n++ {
+			// a phone's connection comes and goes: try again, what is there is kept
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Duration(n*n) * 2 * time.Second):
+				err = runWebDownload(ctx, d, dir)
+			}
+		}
 		wdMu.Lock()
 		defer wdMu.Unlock()
 		switch {
+		case d.State == "waiting": // stopped until Wi-Fi is back (phones): started again then
 		case ctx.Err() != nil:
 			d.State = "cancelled"
 		case err != nil:
@@ -373,6 +398,9 @@ func StartWebDownload(dir, page, title, source, quality string) (*WebDownload, e
 	return d, nil
 }
 
+// webFast, when set (Android), saves a video that is one plain file over several connections.
+var webFast func(ctx context.Context, d *WebDownload, s *webStream, path string) (bool, error)
+
 func runWebDownload(ctx context.Context, d *WebDownload, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -384,10 +412,35 @@ func runWebDownload(ctx context.Context, d *WebDownload, dir string) error {
 	if err != nil && webFallbackFirst.MatchString(d.Page) {
 		return err
 	}
+	if err == nil && !s.Direct && webFast != nil {
+		// the stream is known already: no need to have yt-dlp read the page a second time
+		q := d.quality
+		if q == "" || q == "auto" {
+			q = "9999"
+		}
+		if one := s.pick(q); !isHLS(one.URL) && strings.HasPrefix(one.URL, "http") && !strings.Contains(one.URL, ".mpd") {
+			name := safeFileName(d.Title)
+			if name == "" {
+				name = "video"
+			}
+			if ok, err := webFast(ctx, d, one, filepath.Join(dir, name+" ["+safeFileName(d.Source)+"].mp4")); ok {
+				return err
+			}
+		}
+	}
 	if err == nil && s.Direct {
 		// SwiftTorr found the stream itself (a site yt-dlp can't read, an embedded player, or a
 		// server that wants its player's address as Referer): save that, with the same headers
-		s = s.pick(d.quality)
+		q := d.quality
+		if autoHeight != nil && (q == "" || q == "auto") {
+			q = "9999" // Auto follows the connection for watching; a download takes the best
+			for _, x := range s.Quals {
+				if x.Auto {
+					q = "auto"
+				}
+			}
+		}
+		s = s.pick(q)
 		if !isHLS(s.URL) {
 			// a plain file: SwiftTorr saves it itself (its link may end in .php or the like,
 			// which yt-dlp won't save under)
@@ -395,7 +448,13 @@ func runWebDownload(ctx context.Context, d *WebDownload, dir string) error {
 			if name == "" {
 				name = "video"
 			}
-			return directDownload(ctx, d, s, filepath.Join(dir, name+" ["+safeFileName(d.Source)+"].mp4"))
+			to := filepath.Join(dir, name+" ["+safeFileName(d.Source)+"].mp4")
+			if webFast != nil {
+				if ok, err := webFast(ctx, d, s, to); ok {
+					return err
+				}
+			}
+			return directDownload(ctx, d, s, to)
 		}
 		target = s.URL
 		for k, v := range s.Headers {
@@ -415,6 +474,9 @@ func runWebDownload(ctx context.Context, d *WebDownload, dir string) error {
 		"--print", "after_move:SWTPATH|%(filepath)s", "-o", out}, extra...)
 	if target == d.Page {
 		args[1] = ytFormatFor(d.quality)
+	}
+	if mobileBuild { // phone networks: several pieces at once where the site sends pieces
+		args = append(args, "-N", "4", "--retries", "15", "--fragment-retries", "15")
 	}
 	c, err := ytCmd(ctx, append(args, target)...)
 	if err != nil {

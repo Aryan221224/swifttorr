@@ -1,3 +1,5 @@
+//go:build !android && !mobile
+
 package main
 
 import (

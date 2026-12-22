@@ -51,6 +51,19 @@
 - Tray icon, start with Windows, default app for `magnet:` links and `.torrent` files, keeps the PC awake while downloading.
 - Local-only web server (127.0.0.1) protected by a secret token and a Host check.
 
+## Android app
+The same engine and features in a touch app for phones and tablets (Android 8.0 or newer). Install `SwiftTorr-1.7.1-android.apk` (64-bit phones, nearly all since 2017) or `SwiftTorr-1.7.1-android-32bit.apk` (old 32-bit phones).
+
+- **Screens** for any size: bottom tabs on phones, a side rail and two columns on tablets and in landscape, light and dark, and the phone's text size.
+- **Player**: libVLC with hardware decoding. Tap for controls; double-tap the sides for ±10 s; swipe sideways to seek with preview pictures, up and down for brightness (left) and volume (right); pinch to fill the screen. Audio, subtitles (also from a file), quality, speed, picture size, lock, rotate and a floating window. Resumes where you stopped.
+- **Slow connections**: web videos load ahead of the player over several connections, go on by themselves after a break, and on *Auto* start in the size the line carries and step down instead of stopping. A video that runs short goes before other downloads.
+- **In the background**: downloads go on with a notification (Pause all, Quit). *Download on Wi-Fi only*, *Run without battery limits* and *Start with the phone* are in Settings.
+- **Files** go to `Download/SwiftTorr` by default; any other folder or an SD card needs *All files access*. Android has no recycle bin, so the app keeps its own for 30 days.
+- **Private window**: Android browsers don't let other apps open a private tab, so pages open in the app's own private window, which forgets everything when closed.
+- Magnet links, `.torrent` files and shared text open in the app.
+
+Build it with `android/build.sh` (see the notes in the file). The Android parts are `*_mobile.go`, `*_android.go`, `web/mobile.*` and `android/`; `go run -tags mobile . -data /tmp/st` runs its engine and screens on a PC, and `go test -tags mobile .` tests them.
+
 ## Streaming, honestly
 A stream can only play smoothly if the download keeps up with the video's bitrate. A 2 GB 1080p film needs about 2–3 Mbit/s; a 90 GB 4K Blu-ray remux needs about 140 Mbit/s from the swarm. SwiftTorr fetches the next ~3 s at the playhead first and the following ~12 s next, ahead of everything else; on a jump it cancels what peers were still sending for the old position, and when one slow peer holds up the playhead it hands its blocks to faster ones. It keeps a read-ahead of up to ~90 s of video inside the rolling cache, grabs the container index at the end of the file early, opens up to 200 peer connections for a stream, and, when the line is too slow, buffers as much as the cache allows up front instead of stalling again and again. A bigger streaming cache in Settings means fewer pauses on a slow line.
 

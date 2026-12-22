@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="btn">46dp</dimen>
+    <dimen name="btn_big">66dp</dimen>
+    <dimen name="btn_mid">54dp</dimen>
+    <dimen name="btn_gap">26dp</dimen>
+    <dimen name="p_text">14sp</dimen>
+    <dimen name="p_small">12.5sp</dimen>
+    <dimen name="peek_w">184dp</dimen>
+    <dimen name="side">10dp</dimen>
+</resources>

@@ -41,12 +41,19 @@ var relayClient = &http.Client{Timeout: 0, Transport: &http.Transport{
 	MaxIdleConnsPerHost: 8,
 }}
 
+// relayServe, when set, serves a stream in place of the plain relay below (Android: with loading
+// ahead, see webcache_mobile.go); false: use the plain relay.
+var relayServe func(http.ResponseWriter, *http.Request, *webStream) bool
+
 func serveRelay(w http.ResponseWriter, r *http.Request) {
 	relayMu.Lock()
 	s := relays[r.PathValue("key")]
 	relayMu.Unlock()
 	if s == nil {
 		http.Error(w, "unknown stream", 404)
+		return
+	}
+	if relayServe != nil && relayServe(w, r, s) {
 		return
 	}
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, s.URL, nil)

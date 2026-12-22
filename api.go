@@ -26,6 +26,12 @@ import (
 //go:embed web/index.html
 var indexHTML []byte
 
+// indexPage is the UI served at /; extraRoutes adds a platform's own API (see mobile.go).
+var (
+	indexPage   = indexHTML
+	extraRoutes func(*Server, *http.ServeMux)
+)
+
 type Server struct {
 	m     *Manager
 	token string
@@ -83,7 +89,11 @@ func (s *Server) webJob(full *webStream, quality, title string) (playJob, int) {
 	job := playJob{url: st.URL, title: title, opts: st.vlcOptions()}
 	if !isHLS(st.URL) {
 		job = playJob{url: fmt.Sprintf("http://127.0.0.1:%d%s?t=%s", s.port, relayFor(st), s.token), title: title}
+		if webHealth != nil {
+			job.health = webHealth(st)
+		}
 	}
+	job.auto = quality == "" || quality == "auto"
 	if len(full.Quals) > 1 {
 		job.quals = make([]string, len(full.Quals))
 		for i, q := range full.Quals {
@@ -141,8 +151,11 @@ func (s *Server) Handler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(indexHTML)
+		_, _ = w.Write(indexPage)
 	})
+	if extraRoutes != nil {
+		extraRoutes(s, mux)
+	}
 	mux.HandleFunc("GET /api/ping", s.guard(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, map[string]string{"app": "swifttorr"}) }))
 	mux.HandleFunc("GET /api/state", s.guard(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.m.State()) }))
 	mux.HandleFunc("GET /api/files", s.guard(func(w http.ResponseWriter, r *http.Request) {

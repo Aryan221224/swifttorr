@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-path name="phone" path="." />
+    <external-files-path name="app" path="." />
+    <cache-path name="share" path="share/" />
+    <!-- SD cards: every file handed out is one the user picked in the download folder -->
+    <root-path name="card" path="storage/" />
+</paths>

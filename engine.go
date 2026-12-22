@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anacrolix/torrent"
@@ -48,6 +49,8 @@ type Settings struct {
 	WebQuality string `json:"webQuality"`
 	// Private: nothing about what is searched or watched is kept (see private.go).
 	Private bool `json:"private"`
+	// WifiOnly (phones): downloads and seeding wait while the phone is on mobile data.
+	WifiOnly bool `json:"wifiOnly,omitempty"`
 }
 
 const defaultStreamCacheMB = 2048
@@ -60,9 +63,23 @@ func (s Settings) streamCache() int64 {
 	return int64(mb) << 20
 }
 
+// netBlocked holds back downloads and seeding (not what is being played) while the phone is on
+// mobile data and "Download only on Wi-Fi" is on.
+var netBlocked atomic.Bool
+
+// existingDir is p or its nearest parent that exists.
+func existingDir(p string) string {
+	for {
+		if _, err := os.Stat(p); err == nil || filepath.Dir(p) == p {
+			return p
+		}
+		p = filepath.Dir(p)
+	}
+}
+
 func defaultSettings() Settings {
 	home, _ := os.UserHomeDir()
-	return Settings{
+	s := Settings{
 		DownloadDir:   filepath.Join(home, "Downloads", "SwiftTorr"),
 		MaxActive:     4,
 		ListenPort:    42069,
@@ -71,6 +88,10 @@ func defaultSettings() Settings {
 		MaxConns:      100,
 		StreamCacheMB: defaultStreamCacheMB,
 	}
+	if mobileDefaults != nil {
+		mobileDefaults(&s)
+	}
+	return s
 }
 
 type saved struct {
@@ -221,6 +242,9 @@ func NewManager(cfgDir string, testing bool) (*Manager, error) {
 	cfg.UploadRateLimiter = m.ul
 	cfg.Seed = true
 	applyTuning(cfg, m.set.MaxConns)
+	if tuneClient != nil {
+		tuneClient(cfg)
+	}
 	cfg.DefaultStorage = m.storeFor(m.set.DownloadDir)
 	cfg.Logger.SetHandlers() // silence library logging
 	if testing {
@@ -274,18 +298,38 @@ func (m *Manager) storeFor(dir string) storage.ClientImpl {
 	st := storage.NewFileOpts(storage.NewFileClientOpts{
 		ClientBaseDir:   dir,
 		PieceCompletion: m.pc,
+		DisableMmap:     mobileBuild, // shared storage on phones is a FUSE mount
 	})
 	m.stores[dir] = st
 	return st
 }
 
 // streamCacheDir is where a stream-only torrent keeps what it has fetched.
-func streamCacheDir(dir, hash string) string { return filepath.Join(dir, ".swifttorr-stream", hash) }
+func streamCacheDir(dir, hash string) string {
+	return filepath.Join(streamCacheRoot(dir), hash)
+}
+
+// streamRoot, when set, holds every stream cache instead of the download folder (Android: the
+// app's own storage, which is faster than shared storage and is removed with the app).
+var streamRoot string
+
+func streamCacheRoot(dir string) string {
+	if streamRoot != "" {
+		return streamRoot
+	}
+	return filepath.Join(dir, ".swifttorr-stream")
+}
 
 // streamStoreFor is the storage for stream-only torrents: a rolling cache of at most the
 // configured size (see ringstore.go), deleted when the torrent goes away.
 func (m *Manager) streamStoreFor(dir, hash string) *ringStore {
-	return newRingStore(filepath.Join(streamCacheDir(dir, hash), "cache.bin"), m.set.streamCache())
+	budget := m.set.streamCache()
+	if mobileBuild { // phones: never plan for more than what is free (less a safety margin)
+		if free := freeDisk(existingDir(streamCacheRoot(dir))); free > 0 {
+			budget = min(budget, free-(400<<20))
+		}
+	}
+	return newRingStore(filepath.Join(streamCacheDir(dir, hash), "cache.bin"), budget)
 }
 
 // attachRing connects a stream-only torrent to its rolling cache: recycled pieces are reported
@@ -299,7 +343,7 @@ func (m *Manager) attachRing(it *item) {
 	it.ring.mu.Lock()
 	it.ring.onEvict = func(i int) { t.Piece(i).UpdateCompletion() }
 	it.ring.mu.Unlock()
-	t.SetMaxEstablishedConns(max(m.set.MaxConns*2, 200))
+	t.SetMaxEstablishedConns(streamConns(m.set.MaxConns))
 }
 
 func (m *Manager) torrentFile(hash string) string {
@@ -707,6 +751,11 @@ func (m *Manager) UpdateSettings(s Settings) error {
 	if err := os.MkdirAll(s.DownloadDir, 0o755); err != nil {
 		return err
 	}
+	if s.DownloadDir != m.set.DownloadDir {
+		if err := checkDownloadDir(s.DownloadDir); err != nil {
+			return err
+		}
+	}
 	if s.MaxActive < 1 {
 		s.MaxActive = 1
 	}
@@ -719,7 +768,7 @@ func (m *Manager) UpdateSettings(s Settings) error {
 	if s.StreamCacheMB <= 0 {
 		s.StreamCacheMB = m.set.StreamCacheMB
 	}
-	s.StreamCacheMB = min(max(s.StreamCacheMB, 512), 65536)
+	s.StreamCacheMB = min(max(s.StreamCacheMB, int(minStreamCache>>20)), 65536)
 	switch s.WebQuality {
 	case "auto", "2160", "1080", "720", "480", "360":
 	default:
@@ -733,7 +782,7 @@ func (m *Manager) UpdateSettings(s Settings) error {
 	m.ul.SetBurst(burstFor(s.UpKBps))
 	for _, it := range m.items {
 		if it.ring != nil {
-			it.t.SetMaxEstablishedConns(max(s.MaxConns*2, 200))
+			it.t.SetMaxEstablishedConns(streamConns(s.MaxConns))
 		} else if it.t.Info() != nil {
 			it.t.SetMaxEstablishedConns(s.MaxConns)
 		}
@@ -870,6 +919,8 @@ func (m *Manager) view(it *item) TView {
 	switch {
 	case it.Paused:
 		v.State = "paused"
+	case !v.HasInfo && netBlocked.Load() && !it.StreamOnly:
+		v.State = "wifi"
 	case !v.HasInfo:
 		v.State = "metadata"
 	case it.complete:
@@ -878,6 +929,8 @@ func (m *Manager) view(it *item) TView {
 		} else {
 			v.State = "finished"
 		}
+	case netBlocked.Load() && !it.StreamOnly:
+		v.State = "wifi" // waiting for Wi-Fi
 	case it.queued:
 		v.State = "queued"
 	default:
@@ -1031,7 +1084,7 @@ func (m *Manager) streamFile(hash string, idx, peek int) (torrent.Reader, *torre
 		if it.ring != nil {
 			need = it.ring.budget + 256<<20 // the rolling cache never grows past its size
 		}
-		if free := freeDisk(it.Dir); free > 0 && free < need {
+		if free := freeDisk(existingDir(streamCacheRoot(it.Dir))); free > 0 && free < need {
 			return nil, nil, nil, fmt.Errorf("not enough free disk space to stream this (%d MB free, need about %d MB)", free>>20, need>>20)
 		}
 	}
@@ -1126,7 +1179,7 @@ func (m *Manager) tick() {
 
 		info := it.t.Info()
 		if info == nil {
-			if it.Paused {
+			if it.Paused || (netBlocked.Load() && !it.StreamOnly) {
 				it.t.DisallowDataDownload()
 			} else if !it.queued {
 				it.t.AllowDataDownload()
@@ -1183,7 +1236,7 @@ func (m *Manager) tick() {
 			it.t.DisallowDataUpload()
 		case complete:
 			it.t.DisallowDataDownload()
-			if m.set.SeedAfter {
+			if m.set.SeedAfter && !netBlocked.Load() {
 				it.t.AllowDataUpload()
 			} else {
 				it.t.DisallowDataUpload()
@@ -1198,8 +1251,11 @@ func (m *Manager) tick() {
 			// idle grace, or resumes the moment a player opens it again)
 			it.t.DisallowDataDownload()
 			it.t.DisallowDataUpload()
+		case netBlocked.Load():
+			it.t.DisallowDataDownload()
+			it.t.DisallowDataUpload()
 		default:
-			if active < m.set.MaxActive {
+			if active < m.set.MaxActive && !streamFirst() {
 				active++
 				it.t.AllowDataDownload()
 				it.t.AllowDataUpload()

@@ -7,6 +7,7 @@
 # stream cache and anything downloaded when the repo folder is used as the download folder
 /*/
 !/web/
+!/android/
 !/assets/
 !/testdata/
 !/third_party/

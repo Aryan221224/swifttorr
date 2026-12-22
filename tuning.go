@@ -14,6 +14,9 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// tuneClient, when set, changes the torrent client's settings further (Android).
+var tuneClient func(*torrent.ClientConfig)
+
 // applyTuning sets the connection / pipeline / hashing parameters for fast downloads.
 func applyTuning(cfg *torrent.ClientConfig, maxConns int) {
 	cfg.EstablishedConnsPerTorrent = maxConns
@@ -25,6 +28,23 @@ func applyTuning(cfg *torrent.ClientConfig, maxConns int) {
 	cfg.TorrentPeersLowWater = 150
 	cfg.MaxUnverifiedBytes = 256 << 20
 	cfg.PieceHashersPerTorrent = min(max(runtime.NumCPU(), 2), 6)
+	if mobileBuild { // phones: less memory and fewer half-open connections
+		cfg.HalfOpenConnsPerTorrent = 25
+		cfg.TotalHalfOpenConns = 50
+		cfg.DialRateLimiter = rate.NewLimiter(20, 20)
+		cfg.TorrentPeersHighWater = 1000
+		cfg.TorrentPeersLowWater = 100
+		cfg.MaxUnverifiedBytes = 64 << 20
+		cfg.PieceHashersPerTorrent = min(max(runtime.NumCPU()/2, 2), 4)
+	}
+}
+
+// streamConns is how many peers a torrent being played may have.
+func streamConns(perTorrent int) int {
+	if mobileBuild { // more would choke a phone's radio or VPN rather than add speed
+		return max(perTorrent, 90)
+	}
+	return max(perTorrent*2, 200)
 }
 
 const trackerListURL = "https://ngosang.github.io/trackerslist/trackers_best.txt"

@@ -59,6 +59,13 @@ func sortQualities(qs []webQuality) {
 	})
 }
 
+// autoHeight, when set, chooses the size for Auto when there is no adaptive playlist (Android:
+// what the connection carries); webHealth reports the loading of a relayed stream to the player.
+var (
+	autoHeight func(*webStream, []webQuality) int
+	webHealth  func(*webStream) streamHealth
+)
+
 // pick returns the stream to play for quality q ("auto", "" or a height).
 func (s *webStream) pick(q string) *webStream {
 	if len(s.Quals) == 0 {
@@ -72,6 +79,9 @@ func (s *webStream) pick(q string) *webStream {
 				chosen = &s.Quals[i]
 				break
 			}
+		}
+		if chosen == nil && autoHeight != nil && len(s.Quals) > 1 {
+			return s.pick(strconv.Itoa(max(autoHeight(s, s.Quals), 1)))
 		}
 		if chosen == nil {
 			for i := range s.Quals {
